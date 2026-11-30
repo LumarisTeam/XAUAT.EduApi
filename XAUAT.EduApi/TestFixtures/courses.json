@@ -1,6 +1,6 @@
 [
   {
-    "WeekIndexes": [1, 2, 3, 4, 5],
+    "WeekIndexes": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     "Teachers": ["张老师"],
     "Campus": "雁塔",
     "Room": "教学楼A101",
@@ -13,7 +13,7 @@
     "LessonId": "lesson-test-101"
   },
   {
-    "WeekIndexes": [1, 2, 3, 4, 5],
+    "WeekIndexes": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     "Teachers": ["李老师"],
     "Campus": "草堂",
     "Room": "实验楼B202",
@@ -24,5 +24,109 @@
     "EndUnit": 4,
     "Credits": "2.0",
     "LessonId": "lesson-test-202"
+  },
+  {
+    "WeekIndexes": [9, 10, 11, 12, 13, 14, 15, 16],
+    "Teachers": ["王老师"],
+    "Campus": "雁塔",
+    "Room": "教学楼A203",
+    "CourseName": "测试计算机网络",
+    "CourseCode": "TEST401",
+    "Weekday": 1,
+    "StartUnit": 1,
+    "EndUnit": 2,
+    "Credits": "3.0",
+    "LessonId": "lesson-test-401"
+  },
+  {
+    "WeekIndexes": [9, 10, 11, 12, 13, 14],
+    "Teachers": ["赵老师"],
+    "Campus": "雁塔",
+    "Room": "教学楼A305",
+    "CourseName": "测试数据库原理",
+    "CourseCode": "TEST402",
+    "Weekday": 1,
+    "StartUnit": 2,
+    "EndUnit": 3,
+    "Credits": "3.5",
+    "LessonId": "lesson-test-402"
+  },
+  {
+    "WeekIndexes": [1, 3, 5, 7, 9, 11, 13, 15],
+    "Teachers": ["刘老师"],
+    "Campus": "草堂",
+    "Room": "草堂实验楼B305",
+    "CourseName": "测试前端开发实践",
+    "CourseCode": "TEST403",
+    "Weekday": 4,
+    "StartUnit": 7,
+    "EndUnit": 9,
+    "Credits": "2.0",
+    "LessonId": "lesson-test-403"
+  },
+  {
+    "WeekIndexes": [2, 4, 6, 8, 10, 12, 14, 16],
+    "Teachers": ["陈老师"],
+    "Campus": "草堂",
+    "Room": "草堂实验楼B306",
+    "CourseName": "测试软件质量保障实验",
+    "CourseCode": "TEST404",
+    "Weekday": 4,
+    "StartUnit": 7,
+    "EndUnit": 9,
+    "Credits": "1.5",
+    "LessonId": "lesson-test-404"
+  },
+  {
+    "WeekIndexes": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    "Teachers": ["周老师"],
+    "Campus": "草堂",
+    "Room": "草堂教学楼C210",
+    "CourseName": "测试人工智能导论",
+    "CourseCode": "TEST405",
+    "Weekday": 2,
+    "StartUnit": 3,
+    "EndUnit": 4,
+    "Credits": "2.5",
+    "LessonId": "lesson-test-405"
+  },
+  {
+    "WeekIndexes": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    "Teachers": ["吴老师"],
+    "Campus": "雁塔",
+    "Room": "教学楼A402",
+    "CourseName": "测试信息检索",
+    "CourseCode": "TEST406",
+    "Weekday": 5,
+    "StartUnit": 7,
+    "EndUnit": 8,
+    "Credits": "2.0",
+    "LessonId": "lesson-test-406"
+  },
+  {
+    "WeekIndexes": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    "Teachers": ["孙老师"],
+    "Campus": "草堂",
+    "Room": "草堂教学楼C115",
+    "CourseName": "测试项目管理",
+    "CourseCode": "TEST407",
+    "Weekday": 5,
+    "StartUnit": 11,
+    "EndUnit": 12,
+    "Credits": "2.0",
+    "LessonId": "lesson-test-407"
+  },
+  {
+    "WeekIndexes": [8, 12, 16],
+    "Teachers": ["郑老师"],
+    "Campus": "雁塔",
+    "Room": "教学楼A206",
+    "CourseName": "测试技术写作",
+    "CourseCode": "TEST408",
+    "Weekday": 6,
+    "StartUnit": 3,
+    "EndUnit": 4,
+    "Credits": "1.0",
+    "LessonId": "lesson-test-408"
   }
 ]

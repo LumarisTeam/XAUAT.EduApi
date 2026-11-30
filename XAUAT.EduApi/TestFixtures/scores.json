@@ -1,5 +1,170 @@
 [
   {
+    "Semester": "303",
+    "Name": "测试人工智能导论",
+    "LessonCode": "TEST405",
+    "LessonName": "测试人工智能导论",
+    "Grade": "94",
+    "Gpa": "4.4",
+    "GradeDetail": "平时成绩: 96; 期末成绩: 92",
+    "Credit": "2.5",
+    "IsMinor": false
+  },
+  {
+    "Semester": "303",
+    "Name": "测试技术写作",
+    "LessonCode": "TEST408",
+    "LessonName": "测试技术写作",
+    "Grade": "86",
+    "Gpa": "3.6",
+    "GradeDetail": "平时成绩: 88; 期末成绩: 84",
+    "Credit": "1.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "303",
+    "Name": "测试开源软件实践",
+    "LessonCode": "TEST409",
+    "LessonName": "测试开源软件实践",
+    "Grade": "97",
+    "Gpa": "4.7",
+    "GradeDetail": "平时成绩: 99; 期末成绩: 95",
+    "Credit": "2.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "303",
+    "Name": "测试学术规范",
+    "LessonCode": "TEST410",
+    "LessonName": "测试学术规范",
+    "Grade": "合格",
+    "Gpa": "",
+    "GradeDetail": "",
+    "Credit": "1.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "303",
+    "Name": "测试跨文化沟通",
+    "LessonCode": "TEST411",
+    "LessonName": "测试跨文化沟通",
+    "Grade": "82",
+    "Gpa": "3.2",
+    "GradeDetail": "平时成绩: 84; 期末成绩: 80",
+    "Credit": "2.0",
+    "IsMinor": true
+  },
+  {
+    "Semester": "303",
+    "Name": "测试创新项目实训",
+    "LessonCode": "TEST412",
+    "LessonName": "测试创新项目实训",
+    "Grade": "优秀",
+    "Gpa": "4.5",
+    "GradeDetail": "",
+    "Credit": "2.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "303",
+    "Name": "测试体育（四）",
+    "LessonCode": "TEST413",
+    "LessonName": "测试体育（四）",
+    "Grade": "76",
+    "Gpa": "2.6",
+    "GradeDetail": "平时成绩: 78; 期末成绩: 74",
+    "Credit": "1.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "303",
+    "Name": "测试统计软件应用",
+    "LessonCode": "TEST414",
+    "LessonName": "测试统计软件应用",
+    "Grade": "58",
+    "Gpa": "0.0",
+    "GradeDetail": "平时成绩: 60; 期末成绩: 56",
+    "Credit": "1.5",
+    "IsMinor": false
+  },
+  {
+    "Semester": "302",
+    "Name": "测试算法设计与分析",
+    "LessonCode": "TEST210",
+    "LessonName": "测试算法设计与分析",
+    "Grade": "93",
+    "Gpa": "4.3",
+    "GradeDetail": "平时成绩: 95; 期末成绩: 91",
+    "Credit": "3.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "302",
+    "Name": "测试计算机组成原理",
+    "LessonCode": "TEST211",
+    "LessonName": "测试计算机组成原理",
+    "Grade": "87",
+    "Gpa": "3.7",
+    "GradeDetail": "平时成绩: 89; 期末成绩: 85",
+    "Credit": "3.5",
+    "IsMinor": false
+  },
+  {
+    "Semester": "302",
+    "Name": "测试数字逻辑实验",
+    "LessonCode": "TEST212",
+    "LessonName": "测试数字逻辑实验",
+    "Grade": "良好",
+    "Gpa": "3.5",
+    "GradeDetail": "",
+    "Credit": "1.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "302",
+    "Name": "测试概率论与数理统计",
+    "LessonCode": "TEST213",
+    "LessonName": "测试概率论与数理统计",
+    "Grade": "80",
+    "Gpa": "3.0",
+    "GradeDetail": "平时成绩: 82; 期末成绩: 78",
+    "Credit": "3.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "302",
+    "Name": "测试大学英语（四）",
+    "LessonCode": "TEST214",
+    "LessonName": "测试大学英语（四）",
+    "Grade": "92",
+    "Gpa": "4.2",
+    "GradeDetail": "平时成绩: 94; 期末成绩: 90",
+    "Credit": "2.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "302",
+    "Name": "测试交互设计基础",
+    "LessonCode": "TEST215",
+    "LessonName": "测试交互设计基础",
+    "Grade": "85",
+    "Gpa": "3.5",
+    "GradeDetail": "平时成绩: 87; 期末成绩: 83",
+    "Credit": "2.0",
+    "IsMinor": true
+  },
+  {
+    "Semester": "302",
+    "Name": "测试体育（三）",
+    "LessonCode": "TEST216",
+    "LessonName": "测试体育（三）",
+    "Grade": "90",
+    "Gpa": "4.0",
+    "GradeDetail": "平时成绩: 92; 期末成绩: 88",
+    "Credit": "1.0",
+    "IsMinor": false
+  },
+  {
     "Semester": "301",
     "Name": "测试数据结构",
     "LessonCode": "TEST101",
@@ -22,6 +187,61 @@
     "IsMinor": false
   },
   {
+    "Semester": "301",
+    "Name": "测试离散数学",
+    "LessonCode": "TEST180",
+    "LessonName": "测试离散数学",
+    "Grade": "89",
+    "Gpa": "3.9",
+    "GradeDetail": "平时成绩: 91; 期末成绩: 87",
+    "Credit": "3.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "301",
+    "Name": "测试面向对象程序设计",
+    "LessonCode": "TEST181",
+    "LessonName": "测试面向对象程序设计",
+    "Grade": "95",
+    "Gpa": "4.5",
+    "GradeDetail": "平时成绩: 97; 期末成绩: 93",
+    "Credit": "3.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "301",
+    "Name": "测试Linux系统基础",
+    "LessonCode": "TEST182",
+    "LessonName": "测试Linux系统基础",
+    "Grade": "78",
+    "Gpa": "2.8",
+    "GradeDetail": "平时成绩: 80; 期末成绩: 76",
+    "Credit": "2.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "301",
+    "Name": "测试大学英语（三）",
+    "LessonCode": "TEST183",
+    "LessonName": "测试大学英语（三）",
+    "Grade": "84",
+    "Gpa": "3.4",
+    "GradeDetail": "平时成绩: 86; 期末成绩: 82",
+    "Credit": "2.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "301",
+    "Name": "测试数字媒体导论",
+    "LessonCode": "TEST184",
+    "LessonName": "测试数字媒体导论",
+    "Grade": "91",
+    "Gpa": "4.1",
+    "GradeDetail": "平时成绩: 93; 期末成绩: 89",
+    "Credit": "2.0",
+    "IsMinor": true
+  },
+  {
     "Semester": "300",
     "Name": "测试操作系统",
     "LessonCode": "TEST303",
@@ -30,6 +250,138 @@
     "Gpa": "4.0",
     "GradeDetail": "平时成绩: 88; 期末成绩: 92",
     "Credit": "3.5",
+    "IsMinor": false
+  },
+  {
+    "Semester": "300",
+    "Name": "测试高等数学（二）",
+    "LessonCode": "TEST150",
+    "LessonName": "测试高等数学（二）",
+    "Grade": "81",
+    "Gpa": "3.1",
+    "GradeDetail": "平时成绩: 83; 期末成绩: 79",
+    "Credit": "5.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "300",
+    "Name": "测试线性代数",
+    "LessonCode": "TEST151",
+    "LessonName": "测试线性代数",
+    "Grade": "85",
+    "Gpa": "3.5",
+    "GradeDetail": "平时成绩: 87; 期末成绩: 83",
+    "Credit": "3.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "300",
+    "Name": "测试程序设计实验",
+    "LessonCode": "TEST152",
+    "LessonName": "测试程序设计实验",
+    "Grade": "96",
+    "Gpa": "4.6",
+    "GradeDetail": "平时成绩: 98; 期末成绩: 94",
+    "Credit": "1.5",
+    "IsMinor": false
+  },
+  {
+    "Semester": "300",
+    "Name": "测试大学物理",
+    "LessonCode": "TEST153",
+    "LessonName": "测试大学物理",
+    "Grade": "73",
+    "Gpa": "2.3",
+    "GradeDetail": "平时成绩: 75; 期末成绩: 71",
+    "Credit": "3.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "300",
+    "Name": "测试大学英语（二）",
+    "LessonCode": "TEST154",
+    "LessonName": "测试大学英语（二）",
+    "Grade": "87",
+    "Gpa": "3.7",
+    "GradeDetail": "平时成绩: 89; 期末成绩: 85",
+    "Credit": "2.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "300",
+    "Name": "测试体育（二）",
+    "LessonCode": "TEST155",
+    "LessonName": "测试体育（二）",
+    "Grade": "82",
+    "Gpa": "3.2",
+    "GradeDetail": "平时成绩: 84; 期末成绩: 80",
+    "Credit": "1.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "299",
+    "Name": "测试高等数学（一）",
+    "LessonCode": "TEST110",
+    "LessonName": "测试高等数学（一）",
+    "Grade": "84",
+    "Gpa": "3.4",
+    "GradeDetail": "平时成绩: 86; 期末成绩: 82",
+    "Credit": "5.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "299",
+    "Name": "测试程序设计基础",
+    "LessonCode": "TEST111",
+    "LessonName": "测试程序设计基础",
+    "Grade": "98",
+    "Gpa": "4.8",
+    "GradeDetail": "平时成绩: 100; 期末成绩: 96",
+    "Credit": "4.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "299",
+    "Name": "测试计算机导论",
+    "LessonCode": "TEST112",
+    "LessonName": "测试计算机导论",
+    "Grade": "77",
+    "Gpa": "2.7",
+    "GradeDetail": "平时成绩: 79; 期末成绩: 75",
+    "Credit": "2.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "299",
+    "Name": "测试大学英语（一）",
+    "LessonCode": "TEST113",
+    "LessonName": "测试大学英语（一）",
+    "Grade": "90",
+    "Gpa": "4.0",
+    "GradeDetail": "平时成绩: 92; 期末成绩: 88",
+    "Credit": "2.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "299",
+    "Name": "测试体育（一）",
+    "LessonCode": "TEST114",
+    "LessonName": "测试体育（一）",
+    "Grade": "60",
+    "Gpa": "1.0",
+    "GradeDetail": "平时成绩: 62; 期末成绩: 58",
+    "Credit": "1.0",
+    "IsMinor": false
+  },
+  {
+    "Semester": "299",
+    "Name": "测试新生研讨课",
+    "LessonCode": "TEST115",
+    "LessonName": "测试新生研讨课",
+    "Grade": "合格",
+    "Gpa": "",
+    "GradeDetail": "",
+    "Credit": "1.0",
     "IsMinor": false
   }
 ]
