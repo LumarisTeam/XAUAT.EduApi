@@ -178,6 +178,38 @@ curl -X POST http://localhost:5216/v1/login/unified \
 - **不接缓存**：与 `POST /v1/login` 不同，这个接口每次都真实登录一次（cookie 自然轮换），不写 Redis、不计入封禁体系。
 - 失败映射：请求不合法 → 400，用户名密码错 → 401，目标站点不可达 → 502，并发限流 → 429。
 
+<<<<<<< Updated upstream
+=======
+### WebView 登录
+
+客户端在 WebView 里打开学校统一认证页，由用户自己完成登录（MFA、改密、扫码都在学校页面上完成），
+再把教务系统 cookie 交给服务端校验。**仅支持本科生教务系统**，服务端只校验、不保存 cookie、不写 Redis。
+
+```bash
+# 1. 拿 WebView 要打开的登录地址
+curl http://localhost:5216/v1/login/webview/url
+# {"data":{"url":"https://authserver.xauat.edu.cn/authserver/login?service=...","serviceUrl":"https://swjw.xauat.edu.cn/student/sso/login","cookieHost":"swjw.xauat.edu.cn"},"code":0,"message":"ok"}
+
+# 2. 登录成功、WebView 落到 swjw 后，用原生 cookie API 读出该站点的 cookie 并交给服务端校验
+curl http://localhost:5216/v1/login/webview/status \
+  -H 'xauat: __pstsid__=...; SESSION=...'
+# {"data":{"studentId":"2023xxxx"},"code":0,"message":"ok"}
+```
+
+`__pstsid__` 大概率是 HttpOnly，`document.cookie` 读不到，必须用原生 cookie API
+（Android `CookieManager`、iOS `WKHTTPCookieStore`、Flutter `flutter_inappwebview`、
+React Native `@react-native-cookies/cookies`），并按当前落地页 URL 读取以避免 `Path` 不匹配。
+
+> **只能使用 `Path=/student` 的 cookie**：教务会话的 `__pstsid__` / `SESSION` 属于 `/student`
+> 路径；根路径或其它系统下的同名 cookie 不是这套教务会话，提交后必然 401。抓取时请以
+> `/student/...` 页面（通常是登录后的落地页）发出的 `Cookie` 头为准。
+
+后续业务接口继续带 `xauat` 头；401 表示 cookie 失效，重新打开 WebView 登录即可。
+
+> Flutter App 的完整接入步骤、`flutter_inappwebview` 示例代码与检查清单见
+> [docs/feat-webview-login/README.md](docs/feat-webview-login/README.md)。
+
+>>>>>>> Stashed changes
 ### 日志查询
 
 `GET /Logs?page=1&pageSize=50` 返回日志文件及当前运行日志，按时间倒序分页。可通过 `level`（最低级别）和 `search`（关键词）筛选。服务启动时会读取 `logs/log-*.txt`，运行期间继续写入按天轮转的日志文件，并保留最近 2000 条内存记录；配置 `LOG_VIEW_TOKEN` 后，请使用 `X-Log-Token` 请求头或 Bearer Token 访问。
