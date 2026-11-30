@@ -56,6 +56,7 @@ dotnet run -c Release --project Tests/XAUAT.EduApi.Tests.csproj -- --filter "*Pe
 | `LoginController` | SSO login. Does the CAS/UAAP handshake itself, returns cookies for subsequent requests. `x-loginMode: 1` → graduate login (see below) |
 | `UnifiedAuthController` | Generic unified auth (`v1/login/unified`). One target URL + credentials → discovers the CAS login page, logs in, returns the cookies. Host allow list + private-address guard; no Redis |
 | `LoginOpsController` | Login ops (`v1/login-ops`): active user count, ban logs, ban status, unban. Reads the shared Redis directly; requires `MAP_ADMIN_TOKEN` |
+| `WebViewLoginController` | WebView login (`v1/login/webview`): returns the CAS login URL for the client WebView and validates a client-captured `swjw` cookie, returning the student ID. Undergraduate only; no server-side session |
 | `CourseController` | Course schedules, campus timetable (`ScheduleTime`). `x-loginMode: 1` → graduate timetable (see below) |
 | `CalendarController` | ICS calendar subscription (`v1/course/Calendar`) |
 | `ScoreController` | Exam scores |
@@ -263,6 +264,28 @@ OpenAPI 文档由 `LoginModeHeaderOperationTransformer` 只给这两个控制器
 
 `src/` 只是移植参考，不是运行时依赖；改动解析规则时请同步核对
 `python3 -c "..."` 的原始输出。
+
+### WebView 登录（`v1/login/webview`）
+
+客户端（原生 App / 混合 WebView）自己在学校统一认证页完成登录（MFA、改密、扫码都在学校页面上
+自然完成），API 不再替用户填密码，只提供登录地址与 cookie 校验。**仅本科生**
+（`swjw.xauat.edu.cn`），研究生 `gmis` 不支持。
+
+- `GET /v1/login/webview/url` → `{ url, serviceUrl, cookieHost }`。`url` 与
+  `XauatSsoClient.LoginAsync` 的登录页 GET 完全相同
+  （`XauatConstants.AuthServerUrl?service=ServiceUrlEncoded`），客户端直接在 WebView 打开；
+  `cookieHost` 是登录后要读 cookie 的 host。
+- `GET /v1/login/webview/status`，带 `xauat: <cookie>`（或含 `__pstsid__` 的 `Cookie` 头）→
+  用 `ICookieCodeService.GetCode` 调 `swjw` 反解学号；无效 → 401 `20001`。
+- 该端点只校验：不保存 cookie、不写 Redis、不建立服务端会话；客户端后续仍按现有契约
+  在每次业务请求带 `xauat` / `Cookie` 头。
+- `x-loginMode: 1` → 400（`WebViewUndergraduateOnly`），不静默回落到本科。
+- **只能使用 `Path=/student` 的 cookie**：教务会话的 `__pstsid__` / `SESSION` 属于 `/student`
+  路径；根路径或其它系统下的同名 cookie 不是这套教务会话，提交后必然 401。抓取时以
+  `/student/...` 页面（通常是登录后的落地页）发出的 `Cookie` 头为准。
+- 读 cookie 必须用原生 cookie API（`__pstsid__` 大概率 HttpOnly），并按**当前落地页 URL**
+  读取，避免 `Path` 不是 `/student` 时漏 cookie；不要从 WebView 页面里 `fetch` 调 API
+  （origin 不在 CORS 白名单），必须由 App 原生 HTTP 客户端发起。
 
 ## New POI Data Import
 

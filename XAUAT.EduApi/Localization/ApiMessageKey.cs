@@ -47,4 +47,8 @@ public static class ApiMessageKey
     public const string MfaSendFailed = nameof(MfaSendFailed);
     public const string MfaProtocolError = nameof(MfaProtocolError);
     public const string PasswordExpired = nameof(PasswordExpired);
+
+    // WebView 登录（客户端自行完成统一认证）
+    public const string WebViewCookieRequired = nameof(WebViewCookieRequired);
+    public const string WebViewUndergraduateOnly = nameof(WebViewUndergraduateOnly);
 }

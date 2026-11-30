@@ -20,7 +20,8 @@ public class LoginModeHeaderOperationTransformer : IOpenApiOperationTransformer
     private static readonly HashSet<string> SupportedControllers =
     [
         "Login",
-        "Course"
+        "Course",
+        "WebViewLogin"
     ];
 
     public Task TransformAsync(OpenApiOperation operation, OpenApiOperationTransformerContext context,

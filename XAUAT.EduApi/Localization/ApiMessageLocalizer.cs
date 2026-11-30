@@ -356,6 +356,24 @@ public class ApiMessageLocalizer : IApiMessageLocalizer
                 french: "Votre mot de passe a expiré. Veuillez d'abord modifier votre mot de passe d'authentification unifiée.",
                 japanese: "パスワードの有効期限が切れています。先に統合認証のパスワードを変更してください。",
                 korean: "비밀번호가 만료되었습니다. 먼저 통합 인증 비밀번호를 변경하세요."),
+            [ApiMessageKey.WebViewCookieRequired] = CreateLocalizedMessage(
+                simplifiedChinese: "缺少教务系统 cookie，请先在 WebView 中完成登录",
+                traditionalChinese: "缺少教務系統 cookie，請先在 WebView 中完成登入",
+                english: "Academic system cookie is missing. Please sign in in the WebView first.",
+                german: "Cookie des akademischen Systems fehlt. Bitte melden Sie sich zuerst im WebView an.",
+                russian: "Отсутствует cookie учебной системы. Сначала войдите в WebView.",
+                french: "Le cookie du système académique est manquant. Veuillez d'abord vous connecter dans la WebView.",
+                japanese: "教務システムの cookie がありません。先に WebView でログインしてください。",
+                korean: "학사 시스템 cookie가 없습니다. 먼저 WebView에서 로그인해 주세요."),
+            [ApiMessageKey.WebViewUndergraduateOnly] = CreateLocalizedMessage(
+                simplifiedChinese: "WebView 登录仅支持本科生教务系统",
+                traditionalChinese: "WebView 登入僅支援本科生教務系統",
+                english: "WebView login only supports the undergraduate academic system.",
+                german: "Die WebView-Anmeldung unterstützt nur das akademische System für Bachelorstudierende.",
+                russian: "Вход через WebView поддерживается только для системы бакалавриата.",
+                french: "La connexion WebView ne prend en charge que le système académique de premier cycle.",
+                japanese: "WebView ログインは学部生の教務システムのみに対応しています。",
+                korean: "WebView 로그인은 학부생 학사 시스템만 지원합니다."),
         };
 
     private static readonly IReadOnlyDictionary<string, string> FallbackMessages = CreateLocalizedMessage(

@@ -175,6 +175,8 @@ public static class ServiceCollectionExtensions
             services.AddScoped<IBusService, BusService>();
             services.AddScoped<IRedisService, RedisService>();
             services.AddScoped<ICookieCodeService, CookieCodeService>();
+            // WebView 登录：只校验客户端交回的教务 cookie，不建立服务端会话
+            services.AddScoped<IWebViewLoginService, WebViewLoginService>();
             services.AddScoped<ISchoolNavService, SchoolNavService>();
             services.AddScoped<IMapService, MapService>();
             services.AddScoped<IMapAdminTokenService, MapAdminTokenService>();

@@ -13,6 +13,7 @@
 ### 教务相关
 - **登录认证** - 用户登录验证
 - **通用统一身份认证** - 只填目标 URL + 学号密码，自动发现 CAS 并换取 cookie（`POST /v1/login/unified`）
+- **WebView 登录** - 客户端在 WebView 自行完成统一认证，服务端只校验 cookie 并反解学号（`GET /v1/login/webview/*`）
 - **课程信息** - 获取学生课程表
 - **成绩查询** - 查询各学期考试成绩
 - **考试安排** - 获取考试时间安排
@@ -177,6 +178,32 @@ curl -X POST http://localhost:5216/v1/login/unified \
 - **内网地址一律拒绝**：校验发生在建立 TCP 连接之前，合法域名被解析到 `127.0.0.1` / `10.x` / `169.254.169.254` 同样会被拦下。
 - **不接缓存**：与 `POST /v1/login` 不同，这个接口每次都真实登录一次（cookie 自然轮换），不写 Redis、不计入封禁体系。
 - 失败映射：请求不合法 → 400，用户名密码错 → 401，目标站点不可达 → 502，并发限流 → 429。
+
+### WebView 登录
+
+客户端在 WebView 里打开学校统一认证页，由用户自己完成登录（MFA、改密、扫码都在学校页面上完成），
+再把教务系统 cookie 交给服务端校验。**仅支持本科生教务系统**，服务端只校验、不保存 cookie、不写 Redis。
+
+```bash
+# 1. 拿 WebView 要打开的登录地址
+curl http://localhost:5216/v1/login/webview/url
+# {"data":{"url":"https://authserver.xauat.edu.cn/authserver/login?service=...","serviceUrl":"https://swjw.xauat.edu.cn/student/sso/login","cookieHost":"swjw.xauat.edu.cn"},"code":0,"message":"ok"}
+
+# 2. 登录成功、WebView 落到 swjw 后，用原生 cookie API 读出该站点的 cookie 并交给服务端校验
+curl http://localhost:5216/v1/login/webview/status \
+  -H 'xauat: __pstsid__=...; SESSION=...'
+# {"data":{"studentId":"2023xxxx"},"code":0,"message":"ok"}
+```
+
+`__pstsid__` 大概率是 HttpOnly，`document.cookie` 读不到，必须用原生 cookie API
+（Android `CookieManager`、iOS `WKHTTPCookieStore`、Flutter `flutter_inappwebview`、
+React Native `@react-native-cookies/cookies`），并按当前落地页 URL 读取以避免 `Path` 不匹配。
+
+> **只能使用 `Path=/student` 的 cookie**：教务会话的 `__pstsid__` / `SESSION` 属于 `/student`
+> 路径；根路径或其它系统下的同名 cookie 不是这套教务会话，提交后必然 401。抓取时请以
+> `/student/...` 页面（通常是登录后的落地页）发出的 `Cookie` 头为准。
+
+后续业务接口继续带 `xauat` 头；401 表示 cookie 失效，重新打开 WebView 登录即可。
 
 ### 日志查询
 
