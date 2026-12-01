@@ -5,6 +5,7 @@
   LOG_VIEW_TOKEN=xxx python3 fetch_logs.py --hours 24
   python3 fetch_logs.py --level Error --hours 72
   python3 fetch_logs.py --hours 24 --search "登录" --json-out /tmp/logs.json
+  python3 fetch_logs.py --source payment --hours 24   # XAUAT.PaymentAPI 的日志
 
 stdout 输出 JSON（供模型分析），stderr 输出一行人类可读摘要。
 """
@@ -117,8 +118,9 @@ def resolve_token(args) -> tuple[str | None, str | None]:
     return None, None
 
 
-def fetch_page(base_url: str, token: str | None, page: int, page_size: int, level: str, search: str | None):
-    params = {"page": page, "pageSize": page_size, "level": level}
+def fetch_page(base_url: str, token: str | None, page: int, page_size: int, level: str,
+               search: str | None, source: str):
+    params = {"page": page, "pageSize": page_size, "level": level, "source": source}
     if search:
         params["search"] = search
     url = base_url.rstrip("/") + "/Logs?" + urllib.parse.urlencode(params)
@@ -131,9 +133,13 @@ def fetch_page(base_url: str, token: str | None, page: int, page_size: int, leve
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
-            die("生产 /Logs 返回 401：LOG_VIEW_TOKEN 缺失或不正确（用 EDUAPI_LOG_TOKEN / LOG_VIEW_TOKEN 环境变量或 --token 传入）。")
+            die("生产 /Logs 返回 401：LOG_VIEW_TOKEN 缺失或不正确（用 EDUAPI_LOG_TOKEN / LOG_VIEW_TOKEN 环境变量或 --token 传入）。"
+                "source=payment 时，EduApi 与 XAUAT.PaymentAPI 的 LOG_VIEW_TOKEN 还必须一致。")
         if exc.code == 429:
             die("生产 /Logs 返回 429：请求被限流，稍后再试。")
+        if exc.code == 502:
+            die("生产 /Logs 返回 502：EduApi 无法连接 XAUAT.PaymentAPI 的日志接口"
+                "（检查 PAYMENT_API_BASE_URL 与支付服务是否在运行）。")
         body = exc.read()[:300].decode("utf-8", "replace")
         die(f"生产 /Logs 返回 HTTP {exc.code}：{body}")
     except urllib.error.URLError as exc:
@@ -225,8 +231,10 @@ def make_sample(item: dict) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="拉取并聚类 XAUAT.EduApi 生产 Warning+ 日志")
+    parser = argparse.ArgumentParser(description="拉取并聚类 XAUAT.EduApi（或支付服务）的生产 Warning+ 日志")
     parser.add_argument("--base-url", default=os.environ.get("EDUAPI_BASE_URL", DEFAULT_BASE_URL))
+    parser.add_argument("--source", default="eduapi", choices=["eduapi", "payment"],
+                        help="日志来源：eduapi（默认）或 payment（EduApi 从 XAUAT.PaymentAPI 拉取）")
     parser.add_argument("--level", default="Warning", choices=["Warning", "Error", "Fatal"],
                         help="服务端最低等级；Warning 同时覆盖 Error/Fatal")
     parser.add_argument("--hours", type=float, default=24.0,
@@ -249,7 +257,7 @@ def main() -> None:
         print("[warn] 未找到 token（EDUAPI_LOG_TOKEN / LOG_VIEW_TOKEN / .env:MAP_ADMIN_TOKEN），将尝试匿名访问。",
               file=sys.stderr)
 
-    first = fetch_page(args.base_url, token, 1, args.page_size, args.level, args.search)
+    first = fetch_page(args.base_url, token, 1, args.page_size, args.level, args.search, args.source)
     total_reported = int(field(first, "total", "Total", default=0) or 0)
     total_pages = int(field(first, "totalPages", "TotalPages", default=0) or 0)
     if total_pages <= 0 and total_reported:
@@ -258,7 +266,7 @@ def main() -> None:
 
     raw_items = list(field(first, "items", "Items", default=[]) or [])
     for page in range(2, pages_to_fetch + 1):
-        payload = fetch_page(args.base_url, token, page, args.page_size, args.level, args.search)
+        payload = fetch_page(args.base_url, token, page, args.page_size, args.level, args.search, args.source)
         raw_items.extend(field(payload, "items", "Items", default=[]) or [])
 
     # 分页期间可能有新日志写入导致页偏移，按内容去重。
@@ -346,7 +354,7 @@ def main() -> None:
         "generated_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "generated_at_cst": fmt_cst(now),
         "base_url": args.base_url,
-        "query": {"level": args.level, "hours": args.hours, "search": args.search},
+        "query": {"source": args.source, "level": args.level, "hours": args.hours, "search": args.search},
         "coverage": {
             "total_reported": total_reported,
             "pages_fetched": pages_to_fetch,
@@ -354,8 +362,13 @@ def main() -> None:
             "after_window_filter": len(windowed),
             "possibly_truncated": len(entries) < total_reported or total_reported >= 2000,
             "server_capacity": 2000,
-            "note": "服务端内存最多保留 2000 条（启动时还会从 logs/log-*.txt 回填）；"
-                    "重启会丢失，触顶时窗口短于 --hours。多实例部署时只反映被命中的实例。",
+            "note": (
+                "PaymentAPI 只在进程内存中保留最近 2000 条，重启即清空（不读日志文件）；"
+                "触顶时窗口短于 --hours。多实例部署时只反映被命中的实例。"
+                if args.source == "payment" else
+                "服务端内存最多保留 2000 条（启动时还会从 logs/log-*.txt 回填）；"
+                "重启会丢失，触顶时窗口短于 --hours。多实例部署时只反映被命中的实例。"
+            ),
         },
         "counts_by_level": dict(counts),
         "time_range_cst": {
@@ -377,7 +390,7 @@ def main() -> None:
         print(text)
 
     print(
-        f"[summary] 服务端 total={total_reported}，拉取 {len(entries)} 条，窗口内 {len(windowed)} 条；"
+        f"[summary] source={args.source} 服务端 total={total_reported}，拉取 {len(entries)} 条，窗口内 {len(windowed)} 条；"
         f"Fatal={counts.get('Fatal', 0)} Error={counts.get('Error', 0)} Warning={counts.get('Warning', 0)}；"
         f"聚类 {len(clusters)} 组"
         + ("；疑似被截断" if result["coverage"]["possibly_truncated"] else ""),
