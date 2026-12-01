@@ -10,6 +10,7 @@ allowed-tools: Bash(python3 *), Read, Grep, Glob
 
 - 生产日志端点：`GET https://xauatapi.xauat.site/Logs`，实现在 [LogsController](../../../XAUAT.EduApi/Controllers/LogsController.cs)。
 - `level` 是**最低等级**：`level=Warning` 同时返回 Warning、Error、Fatal。
+- 支付服务日志走同一端点加 `source=payment`（EduApi 转发到 XAUAT.PaymentAPI 的 `/logs`，凭同一 `LOG_VIEW_TOKEN`），脚本暂不支持，需手工 `curl`。
 - 生产配置了 `LOG_VIEW_TOKEN`，请求需带 `X-Log-Token`（或 `Authorization: Bearer`）。
 - token 解析顺序：`--token` → `EDUAPI_LOG_TOKEN` → `LOG_VIEW_TOKEN` → 仓库内 `XAUAT.EduApi/.env` 的 `MAP_ADMIN_TOKEN`（已实测生产接受该值）。脚本会在 stderr 打印来源，但**绝不打印值**。
 - `MAP_ADMIN_TOKEN` 同时具备 Map 管理端写权限，本 Skill 只用它读 `/Logs`。不要把它写进报告、提交到仓库或粘贴到外部工具；`.claude/settings.local.json` 已被 git 跟踪，不能放 secret。

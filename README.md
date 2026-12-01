@@ -52,7 +52,7 @@ cp .env.example .env
 | SMTP_HOST | SMTP 服务器地址 | `smtp.qq.com` |
 | TEST_ACCOUNT_ENABLED | 是否启用测试账号 | `false` |
 | UNIFIED_AUTH_ALLOWED_HOSTS | 通用统一身份认证允许访问的目标域名（逗号分隔，支持 `*.域` 与 `*`；内置默认 `*.edu.cn` 且只能追加） | `*.example.com` |
-| LOG_VIEW_TOKEN | 日志接口访问令牌（设置后启用鉴权） | `change-me` |
+| LOG_VIEW_TOKEN | 日志接口访问令牌（设置后启用鉴权；需与 XAUAT.PaymentAPI 同值） | `change-me` |
 
 ## 部署方式
 
@@ -213,6 +213,8 @@ React Native `@react-native-cookies/cookies`），并按当前落地页 URL 读�
 ### 日志查询
 
 `GET /Logs?page=1&pageSize=50` 返回日志文件及当前运行日志，按时间倒序分页。可通过 `level`（最低级别）和 `search`（关键词）筛选。服务启动时会读取 `logs/log-*.txt`，运行期间继续写入按天轮转的日志文件，并保留最近 2000 条内存记录；配置 `LOG_VIEW_TOKEN` 后，请使用 `X-Log-Token` 请求头或 Bearer Token 访问。
+
+追加 `source=payment` 可查询 XAUAT.PaymentAPI 的日志（`GET /Logs?source=payment&level=Warning`）：EduApi 会把请求连同令牌一起转发到 PaymentAPI 的 `GET /logs`，参数与响应形状完全相同。PaymentAPI 的日志只保留在进程内存中（最近 2000 条，重启即清空）；其 `.env` 必须配置与 EduApi 相同的 `LOG_VIEW_TOKEN`，否则转发会返回 401。`source` 缺省或为 `eduapi` 时查询本服务。
 
 ## 主要依赖
 

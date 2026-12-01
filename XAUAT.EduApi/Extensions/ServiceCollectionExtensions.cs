@@ -161,6 +161,14 @@ public static class ServiceCollectionExtensions
                 client.BaseAddress = new Uri(paymentApiBaseUrl);
                 client.Timeout = HttpTimeouts.EduSystem;
             });
+
+            // 日志查看：GET /Logs?source=payment 转发到 PaymentAPI 的 /logs。
+            // 与支付调用共用 base address；同样不挂重试——日志是运维快照，重试只会拖长等待。
+            services.AddHttpClient<IPaymentLogClient, HttpPaymentLogClient>(client =>
+            {
+                client.BaseAddress = new Uri(paymentApiBaseUrl);
+                client.Timeout = HttpTimeouts.Default;
+            });
             services.AddSingleton<IClassTimeService, ClassTimeService>();
             services.AddScoped<ICourseService, CourseService>();
             services.AddScoped<ILessonSearchService, LessonSearchService>();
