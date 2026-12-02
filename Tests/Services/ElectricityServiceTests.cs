@@ -157,7 +157,6 @@ public class ElectricityServiceTests
     [InlineData("/wxAccount.aspx", false)]
     [InlineData("http%3A%2F%2Fdk.xauat.edu.cn%2FwxAccount.aspx", false)]
     [InlineData("http://dk.xauat.edu.cn/wxAccount.aspx?exp=invalid", false)]
-    [InlineData("http://dk.xauat.edu.cn/wxAccount.aspx?exp=1&sig=test", true)]
     public async Task Queries_ShouldRejectMalformedOrExpiredUrls_BeforeMakingARequest(string url, bool expired)
     {
         var balanceError = await Assert.ThrowsAsync<ElectricityUrlException>(
@@ -185,7 +184,33 @@ public class ElectricityServiceTests
         Assert.Equal($"http://dk.xauat.edu.cn/wxCharge.aspx{query}", result);
     }
 
-    private void ConfigureHttpClient(string content, HttpStatusCode statusCode = HttpStatusCode.OK)
+    [Fact]
+    public async Task Queries_ShouldSendRenewedExpiration_WhenSourceHasExpired()
+    {
+        const string source = "http://dk.xauat.edu.cn/wxAccount.aspx?openid=test&exp=1&sig=a%2Fb";
+        var requests = new List<Uri>();
+        ConfigureHttpClient("<html><body>充值余额：¥12.34</body></html>",
+            onRequest: uri => requests.Add(uri));
+        var earliest = DateTimeOffset.UtcNow.AddMinutes(30).ToUnixTimeSeconds();
+
+        Assert.Equal(12.34, await _service.FetchCurrentBalanceAsync(source));
+        Assert.Empty(await _service.FetchWeeklyDataAsync(source));
+        var recharge = await _service.GetRechargeUrlAsync(source);
+        var latest = DateTimeOffset.UtcNow.AddMinutes(30).ToUnixTimeSeconds();
+
+        Assert.Equal(2, requests.Count);
+        Assert.Equal("/wxAccount.aspx", requests[0].AbsolutePath);
+        Assert.Equal("/wxElecDtl.aspx", requests[1].AbsolutePath);
+        foreach (var uri in requests.Append(new Uri(recharge!)))
+        {
+            var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+            Assert.InRange(long.Parse(query["exp"].ToString()), earliest, latest);
+            Assert.Equal("test", query["openid"].ToString());
+            Assert.Contains("sig=a%2Fb", uri.Query);
+        }
+    }
+
+    private void ConfigureHttpClient(string content, HttpStatusCode statusCode = HttpStatusCode.OK, Action<Uri>? onRequest = null)
     {
         var handlerMock = new Mock<HttpMessageHandler>();
         handlerMock
@@ -194,13 +219,17 @@ public class ElectricityServiceTests
                 "SendAsync",
                 ItExpr.IsAny<HttpRequestMessage>(),
                 ItExpr.IsAny<CancellationToken>())
-            .ReturnsAsync(new HttpResponseMessage
+            .ReturnsAsync((HttpRequestMessage request, CancellationToken _) =>
             {
-                StatusCode = statusCode,
-                Content = new StringContent(content)
+                onRequest?.Invoke(request.RequestUri!);
+                return new HttpResponseMessage
+                {
+                    StatusCode = statusCode,
+                    Content = new StringContent(content)
+                };
             });
 
-        var client = new HttpClient(handlerMock.Object);
-        _httpClientFactoryMock.Setup(x => x.CreateClient(It.IsAny<string>())).Returns(client);
+        _httpClientFactoryMock.Setup(x => x.CreateClient(It.IsAny<string>()))
+            .Returns(() => new HttpClient(handlerMock.Object, disposeHandler: false));
     }
 }

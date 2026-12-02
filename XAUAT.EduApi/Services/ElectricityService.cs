@@ -96,7 +96,15 @@ public class ElectricityService(
 
             if (expiration <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             {
-                throw new ElectricityUrlException(isExpired: true);
+                // Unix 时间戳与时区无关，UTC+8 的当前时刻对应相同的值。
+                var renewedExpiration = DateTimeOffset.UtcNow.AddMinutes(30).ToUnixTimeSeconds();
+                // 仅替换 exp，保留 sig 及其他参数的原始编码，供上游验证。
+                var renewedQuery = System.Text.RegularExpressions.Regex.Replace(
+                    source.Query,
+                    @"([?&]exp=)[^&]*",
+                    match => match.Groups[1].Value + renewedExpiration.ToString(CultureInfo.InvariantCulture),
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                return new UriBuilder(source) { Query = renewedQuery.TrimStart('?') }.Uri;
             }
         }
 
