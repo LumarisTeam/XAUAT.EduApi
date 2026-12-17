@@ -174,6 +174,10 @@ public static class ServiceCollectionExtensions
             services.AddScoped<ILessonSearchService, LessonSearchService>();
             services.AddHttpClient(LessonSearchService.ClientName)
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+            // 空教室查询：上游 swjw 未登录时 302 到登录页，必须关闭自动重定向才能识别为认证失败
+            services.AddScoped<IClassroomService, ClassroomService>();
+            services.AddHttpClient(ClassroomService.ClientName)
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
             // 研究生课表：只在 x-loginMode=1 时由控制器选中，不参与本科生链路
             services.AddScoped<IGraduateCourseService, GraduateCourseService>();
             // 日历订阅：课程/考试数据复用上面的 CourseService/ExamService，

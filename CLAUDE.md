@@ -62,6 +62,7 @@ dotnet run -c Release --project Tests/XAUAT.EduApi.Tests.csproj -- --filter "*Pe
 | `ExamController` | Exam arrangements |
 | `ProgramController` | Training programs / degree plans |
 | `InfoController` | Academic progress |
+| `ClassroomController` | Empty-classroom query (`v1/classroom`): filter options + free-room search via swjw room-free |
 | `PaymentController` | Campus card transactions |
 | `BusController` | Shuttle bus schedules (old + new data platforms) |
 | `ElectricityController` | Electricity balance, weekly usage, recharge URL, subscriptions |
