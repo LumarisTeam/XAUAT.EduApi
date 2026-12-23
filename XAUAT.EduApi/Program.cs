@@ -3,6 +3,8 @@ using EduApi.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Serilog;
+using Serilog.Configuration;
+using Serilog.Debugging;
 using XAUAT.EduApi.Logging;
 using XAUAT.EduApi.Caching;
 using XAUAT.EduApi.Extensions;
@@ -12,22 +14,27 @@ LoadDotEnvIfPresent();
 
 // 先创建builder对象
 var builder = WebApplication.CreateBuilder(args);
-var logStore = new InMemoryLogStore();
+var logDatabasePath = Environment.GetEnvironmentVariable("LOG_DB_PATH");
+var logStore = new SqliteLogStore(string.IsNullOrWhiteSpace(logDatabasePath) ? "logs/logs.db" : logDatabasePath);
 builder.Services.AddSingleton<ILogStore>(logStore);
 
-// 统一日志配置，并保留最近日志供 /Logs 分页查询。
+// 日志落库失败（如目录不可写）不影响业务，但要能在容器日志里看到原因。
+SelfLog.Enable(Console.Error);
+
+// 统一日志配置：控制台 + 本地 SQLite（供 /Logs 分页查询）。
 var serilogLogger = new LoggerConfiguration()
     .MinimumLevel.Information()
     .Enrich.FromLogContext()
     .WriteTo.Console(
         outputTemplate: "{Timestamp:HH:mm:ss} [{Level:u3}] {Message:lj} {Properties:j}{NewLine}{Exception}")
-    .WriteTo.File(
-        Environment.GetEnvironmentVariable("SERILOG_FILE_PATH") ?? "logs/log-.txt",
-        rollingInterval: RollingInterval.Day,
-        retainedFileCountLimit: 31,
-        outputTemplate: "[{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} {Level:u3}] {Message:lj} {Properties:j}{NewLine}{Exception}")
-    .WriteTo.Sink(new InMemoryLogSink(logStore))
+    .WriteTo.Sink(new LogStoreSink(logStore), new BatchingOptions { BufferingTimeLimit = TimeSpan.FromSeconds(1) })
     .CreateLogger();
+
+// 落库是批量的，退出前必须刷出最后一批。CloseAndFlush 只认 Log.Logger，不赋值就是空操作；
+// 启动失败（如迁移异常）走的是 UnhandledException 而不是 ProcessExit，两个都要挂，且要早于迁移。
+Log.Logger = serilogLogger;
+AppDomain.CurrentDomain.ProcessExit += (_, _) => Log.CloseAndFlush();
+AppDomain.CurrentDomain.UnhandledException += (_, _) => Log.CloseAndFlush();
 
 builder.Logging
     .ClearProviders()
@@ -152,13 +159,6 @@ _ = Task.Run(async () =>
         logger.LogError(ex, "Error during cache warmup: {Message}", ex.Message);
     }
 });
-
-// 注册应用程序停止事件，用于清理资源
-AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-{
-    // 确保所有日志都被正确写入
-    Log.CloseAndFlush();
-};
 
 // 注册应用程序取消事件
 var cts = new CancellationTokenSource();

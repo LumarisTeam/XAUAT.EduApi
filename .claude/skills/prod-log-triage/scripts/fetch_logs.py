@@ -264,8 +264,20 @@ def main() -> None:
         total_pages = (total_reported + args.page_size - 1) // args.page_size
     pages_to_fetch = min(total_pages, args.max_pages)
 
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=args.hours) if args.hours and args.hours > 0 else None
+
+    def window_covered() -> bool:
+        """结果按时间倒序，最后一条早于窗口起点就说明窗口已拉全。"""
+        oldest = entry_time(raw_items[-1]) if raw_items else None
+        return cutoff is not None and oldest is not None and oldest < cutoff
+
     raw_items = list(field(first, "items", "Items", default=[]) or [])
+    pages_fetched = 1
     for page in range(2, pages_to_fetch + 1):
+        if window_covered():
+            break
+        pages_fetched = page
         payload = fetch_page(args.base_url, token, page, args.page_size, args.level, args.search, args.source)
         raw_items.extend(field(payload, "items", "Items", default=[]) or [])
 
@@ -278,9 +290,6 @@ def main() -> None:
             continue
         seen.add(key)
         entries.append(item)
-
-    now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(hours=args.hours) if args.hours and args.hours > 0 else None
 
     def in_window(item: dict) -> bool:
         moment = entry_time(item)
@@ -357,17 +366,20 @@ def main() -> None:
         "query": {"source": args.source, "level": args.level, "hours": args.hours, "search": args.search},
         "coverage": {
             "total_reported": total_reported,
-            "pages_fetched": pages_to_fetch,
+            "pages_fetched": pages_fetched,
             "fetched_unique": len(entries),
             "after_window_filter": len(windowed),
-            "possibly_truncated": len(entries) < total_reported or total_reported >= 2000,
-            "server_capacity": 2000,
+            "possibly_truncated": (
+                (len(entries) < total_reported and not window_covered())
+                or (args.source == "payment" and total_reported >= 2000)
+            ),
+            "server_capacity": 2000 if args.source == "payment" else 500_000,
             "note": (
                 "PaymentAPI 只在进程内存中保留最近 2000 条，重启即清空（不读日志文件）；"
                 "触顶时窗口短于 --hours。多实例部署时只反映被命中的实例。"
                 if args.source == "payment" else
-                "服务端内存最多保留 2000 条（启动时还会从 logs/log-*.txt 回填）；"
-                "重启会丢失，触顶时窗口短于 --hours。多实例部署时只反映被命中的实例。"
+                "日志存于服务端本地 SQLite，保留最近 31 天、最多 50 万条，重启不丢；"
+                "翻页受 --max-pages 限制。多实例部署时只反映被命中的实例。"
             ),
         },
         "counts_by_level": dict(counts),

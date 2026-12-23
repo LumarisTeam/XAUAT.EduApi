@@ -4,7 +4,7 @@ namespace XAUAT.EduApi.Logging;
 
 public interface ILogStore
 {
-    void Add(LogEntry entry);
+    void Add(IReadOnlyCollection<LogEntry> entries);
 
     IReadOnlyList<LogEntry> Query(
         int page,

@@ -290,7 +290,7 @@ export REDIS=redis-cluster:6379,password=your_redis_password
 
 # 日志配置
 export SERILOG_MINIMUM_LEVEL_DEFAULT=Warning
-export SERILOG_FILE_PATH=/var/log/xauat-eduapi/log-.txt
+export LOG_DB_PATH=/var/log/xauat-eduapi/logs.db
 
 # 第三方服务配置
 export GITEE_ACCESS_TOKEN=your_gitee_token

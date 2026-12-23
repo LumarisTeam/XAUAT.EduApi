@@ -33,9 +33,11 @@ public class LogsControllerTests : IDisposable
     [Fact]
     public async Task GetLogs_ShouldQueryLocalStore_ByDefault()
     {
-        var store = new InMemoryLogStore();
-        store.Add(new LogEntry(DateTimeOffset.UtcNow, "Information", "hello", "A", null));
-        var controller = CreateController(store, Mock.Of<IPaymentLogClient>());
+        var store = new Mock<ILogStore>();
+        store.Setup(x => x.Count(null, "hello")).Returns(1);
+        store.Setup(x => x.Query(1, 50, null, "hello"))
+            .Returns([new LogEntry(DateTimeOffset.UtcNow, "Information", "hello", "A", null)]);
+        var controller = CreateController(store.Object, Mock.Of<IPaymentLogClient>());
 
         var result = await controller.GetLogs(search: "hello");
 
@@ -53,7 +55,7 @@ public class LogsControllerTests : IDisposable
         var client = new Mock<IPaymentLogClient>();
         client.Setup(x => x.QueryAsync(1, 50, "Warning", "timeout", Token, It.IsAny<CancellationToken>()))
             .ReturnsAsync(expected);
-        var controller = CreateController(new InMemoryLogStore(), client.Object);
+        var controller = CreateController(Mock.Of<ILogStore>(), client.Object);
 
         var result = await controller.GetLogs(level: "Warning", search: "timeout", source: "payment");
 
@@ -65,7 +67,7 @@ public class LogsControllerTests : IDisposable
     [Fact]
     public async Task GetLogs_ShouldRejectUnknownSource()
     {
-        var controller = CreateController(new InMemoryLogStore(), Mock.Of<IPaymentLogClient>());
+        var controller = CreateController(Mock.Of<ILogStore>(), Mock.Of<IPaymentLogClient>());
 
         var result = await controller.GetLogs(source: "login");
 
@@ -79,7 +81,7 @@ public class LogsControllerTests : IDisposable
         client.Setup(x => x.QueryAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new PaymentLogQueryException(StatusCodes.Status502BadGateway, "PaymentAPI 日志接口返回 500"));
-        var controller = CreateController(new InMemoryLogStore(), client.Object);
+        var controller = CreateController(Mock.Of<ILogStore>(), client.Object);
 
         var result = await controller.GetLogs(source: "payment");
 
@@ -90,7 +92,7 @@ public class LogsControllerTests : IDisposable
     [Fact]
     public async Task GetLogs_ShouldReturnUnauthorized_WithoutToken()
     {
-        var controller = CreateController(new InMemoryLogStore(), Mock.Of<IPaymentLogClient>(), headerToken: null);
+        var controller = CreateController(Mock.Of<ILogStore>(), Mock.Of<IPaymentLogClient>(), headerToken: null);
 
         var result = await controller.GetLogs();
 

@@ -265,7 +265,7 @@ public class ServiceRegistrationTests
         //   IHostEnvironment —— 由宿主提供（TestDataProvider 要用 ContentRootPath）
         //   ILogStore        —— LogsController 的依赖
         services.AddSingleton(Mock.Of<IHostEnvironment>());
-        services.AddSingleton<ILogStore>(new InMemoryLogStore());
+        services.AddSingleton(Mock.Of<ILogStore>());
 
         services.AddAllServices(new ServiceConfiguration
         {

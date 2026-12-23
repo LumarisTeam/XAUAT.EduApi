@@ -41,8 +41,9 @@ python3 .claude/skills/prod-log-triage/scripts/fetch_logs.py --hours 24 --json-o
 1. **先看覆盖范围**，再下结论：
    - `coverage.total_reported` / `coverage.fetched_unique` / `coverage.possibly_truncated`
    - `time_range_cst.earliest` / `.latest`
-   - 服务端内存最多 2000 条，重启会丢；触顶说明“最近”可能短于 `--hours`。
-   - 即使 `possibly_truncated=false`，若 `time_range_cst` 跨度远小于 `--hours`，通常说明 2000 条容量被 Information 等低级别日志占满、可见范围被压缩；不能据此断言整个 `--hours` 内无错误。
+   - EduApi 日志存在本地 SQLite，保留 31 天、最多 50 万条，重启不丢。`possibly_truncated=true` 表示翻页上限没覆盖完 `--hours`，用 `--max-pages` 加大后重拉。
+   - 结果里可能包含重启/发版之前的错误，判断“是否仍在发生”要看 `last_seen_cst`。
+   - `source=payment` 仍是进程内存最多 2000 条、重启即清空：即使 `possibly_truncated=false`，若 `time_range_cst` 跨度远小于 `--hours`，可能是容量被 Information 日志占满，不能据此断言整个 `--hours` 内无错误。
 2. **看等级分布与时间线**：`counts_by_level`、`timeline_cst`。突增、持续出现比总量更有意义。
 3. **按聚类定位**：`clusters` 已按严重度排序（Fatal → Error → Warning，组内按次数）。对每个 P0/P1 候选：
    - 用 `source`（SourceContext，形如 `XAUAT.EduApi.Services.XxxService`）在仓库定位实现；
@@ -78,7 +79,7 @@ P2（观察）：
    - 可能根因；
    - 建议动作（诊断命令或修复方向）。
 3. **观察项**（P2/噪音）。
-4. **数据局限**：内存上限、单实例、UTC→北京时间换算、日志可能含敏感信息。
+4. **数据局限**：保留期与条数上限（支付侧为内存上限）、单实例、UTC→北京时间换算、日志可能含敏感信息。
 
 ## 注意
 

@@ -137,6 +137,7 @@ transport.
 | `START`, `END` | Semester first/last day (`yyyy-MM-dd`). `START` anchors the calendar's week-number expansion |
 | `PAYMENT_API_BASE_URL` | XAUAT.PaymentAPI base URL; **required** — startup fails if missing |
 | `LOG_VIEW_TOKEN` | Protects `GET /Logs`; also forwarded to PaymentAPI `/logs` for `?source=payment`, so both services must use the same value |
+| `LOG_DB_PATH` | SQLite log database path (default `logs/logs.db`); separate from the business DB, 31-day / 500k-entry retention |
 | `UNIFIED_AUTH_ALLOWED_HOSTS` | Extra target hosts for `POST /v1/login/unified` (comma-separated, `*.domain` or `*`). Built-in `*.edu.cn` is always kept |
 
 ### Time zone
