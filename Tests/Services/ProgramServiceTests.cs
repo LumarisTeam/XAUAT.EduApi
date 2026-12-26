@@ -40,6 +40,81 @@ public class ProgramServiceTests
                 await factory());
     }
 
+    [Theory]
+    [InlineData("主修", "123")]
+    [InlineData("辅修", "456")]
+    public async Task GetModules_ShouldFetchOnlySelectedEnrollment_WhenTwoPlansExist(string type, string expectedId)
+    {
+        const string index = """
+            <div class="student-panel-body info-page"><dl><dt>培养类型</dt><dd>辅修</dd></dl>
+            <button value="456">查看详情</button></div>
+            <div class="student-panel-body info-page"><dl><dt>培养类型</dt><dd>主修</dd></dl>
+            <button value="123">查看详情</button></div>
+            """;
+        var detail = $$$"""
+            <script>var model = {'student':{'id':{{{expectedId}}},'cultivateType':{'nameZh':'{{{type}}}'}},
+            'requireInfo':{'credits':39},'moduleList':[
+              {'nameZh':'方向必修','requireInfo':{'credits':10},'courseList':[{'nameZh':'课程一'}]},
+              {'nameZh':'方向必修','requireInfo':{'credits':5},'courseList':[{'nameZh':'课程二'}]}
+            ]};</script>
+            """;
+        var handler = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+        handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
+                ItExpr.Is<HttpRequestMessage>(r => r.RequestUri!.AbsolutePath.EndsWith("/program-completion-preview")),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage { Content = new StringContent(index) });
+        handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
+                ItExpr.Is<HttpRequestMessage>(r => r.RequestUri!.AbsolutePath.EndsWith("/info/" + expectedId)),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage { Content = new StringContent(detail) });
+        _mockHttpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(new HttpClient(handler.Object, false));
+
+        var root = Assert.Single(await _service.GetModules("cookie", ["123"], type));
+        Assert.Equal(type, root.CultivateType);
+        Assert.Equal(2, root.Children.Length);
+        Assert.Equal("课程二", Assert.Single(root.Children[1].Courses).Name);
+    }
+
+    [Fact]
+    public async Task GetModules_ShouldKeepNestedRequirementsAndCourses_WhenRootHasNoType()
+    {
+        const string json = """
+            <script>var model = {'student':{'id':123},'requireInfo':{'credits':170},'moduleList':[
+              {'nameZh':'通识教育教学模块','requireInfo':{'credits':67,'subModuleNum':3},
+               'completionSummary':{'passedCredits':68.5,'passedSubModuleNum':4},
+               'finalResultType':{'$type':'ResultType','$name':'PASSED'},
+               'children':[{'nameZh':'必修','requireInfo':{'credits':47.5},
+                 'courseList':[{'nameZh':'数学','credits':3.5,'gp':3.2,'terms':[{'$name':'TERM_2'}],
+                   'finalResultType':{'$name':'TAKING'},'systemResultType':{'$name':'UNREPAIRED'}}]}]}
+            ],'outerCourseList':[{'nameZh':'课外课程','credits':1}]}; var unrelated = 1;</script>
+            """;
+        var handler = new Mock<HttpMessageHandler>();
+        handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
+                ItExpr.Is<HttpRequestMessage>(r => r.RequestUri!.AbsolutePath.EndsWith("/program-completion-preview")),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage { Content = new StringContent(json) });
+        _mockHttpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(new HttpClient(handler.Object));
+
+        var root = Assert.Single(await _service.GetModules("cookie", ["123"], null));
+        Assert.Equal(170, root.RequiredCredits);
+        var module = Assert.Single(root.Children);
+        Assert.Equal("通识教育教学模块", module.Name);
+        var child = Assert.Single(module.Children);
+        Assert.Equal(47.5, child.RequiredCredits);
+        Assert.Equal(68.5, module.PassedCredits);
+        Assert.Equal("PASSED", module.Status);
+        Assert.Equal(4, module.PassedSubModules);
+        var course = Assert.Single(child.Courses);
+        Assert.Equal("数学", course.Name);
+        Assert.Equal("TAKING", course.Status);
+        Assert.Equal("UNREPAIRED", course.SystemStatus);
+        Assert.Equal("2", Assert.Single(course.Terms));
+        Assert.Equal("3.2", course.Gp);
+        Assert.Equal("课外课程", Assert.Single(root.OuterCourses).Name);
+        Assert.Throws<Exceptions.UnAuthenticationError>(() => ProgramCompletionParser.Parse(json, "999"));
+        Assert.Throws<InvalidDataException>(() => ProgramCompletionParser.Parse("<html></html>", "123"));
+    }
+
     [Fact]
     public async Task GetAllTrainProgram_ShouldReturnCachedData_WhenCacheExists()
     {

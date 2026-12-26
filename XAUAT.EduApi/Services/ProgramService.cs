@@ -11,6 +11,8 @@ namespace XAUAT.EduApi.Services;
 
 public interface IProgramService
 {
+    Task<ProgramModule[]> GetModules(string cookie, IReadOnlyCollection<string> identities, string? type);
+
     public Task<List<PlanCourse>> GetAllTrainProgram(string cookie, string id, string language = "zh");
 
     public Task<Dictionary<string, List<PlanCourse>>> GetAllTrainPrograms(string cookie, string id, string language = "zh");
@@ -79,6 +81,54 @@ public class ProgramService(
                     }));
             },
             TimeSpan.FromDays(1));
+    }
+
+    public async Task<ProgramModule[]> GetModules(string cookie, IReadOnlyCollection<string> identities, string? type)
+    {
+        if (string.IsNullOrWhiteSpace(cookie)) throw new UnAuthenticationError();
+        if (testAccountResolver?.IsTestAccount(cookie: cookie) == true) return [];
+
+        const string indexUrl = $"{BaseUrl}/student/for-std/program-completion-preview";
+        using var client = httpClientFactory.CreateClient();
+        client.Timeout = TimeSpan.FromSeconds(10);
+
+        async Task<(string Html, Uri? Url)> Fetch(string url)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url).WithCookie(cookie);
+            using var response = await client.SendAsync(request);
+            response.ThrowIfRateLimited();
+            var html = await response.Content.ReadAsStringAsync();
+            html.ThrowIfAuthOrRateLimited();
+            response.EnsureSuccessStatusCode();
+            return (html, response.RequestMessage?.RequestUri);
+        }
+
+        var index = await _rateLimitExecutor.ExecuteAsync(identities, () => Fetch(indexUrl));
+        var plans = ProgramCompletionParser.ReadPlans(index.Html).Distinct().ToArray();
+        type = type?.Trim();
+        bool Matches(string? value) => string.IsNullOrEmpty(type) || value == type;
+
+        // 单学籍账号可能直接重定向到详情页。
+        if (plans.Length == 0)
+        {
+            var id = index.Url?.Segments.LastOrDefault()?.Trim('/');
+            if (string.IsNullOrEmpty(id) || !id.All(char.IsAsciiDigit))
+                id = identities.Where(x => x.Length > 0 && x.All(char.IsAsciiDigit)).SingleOrDefault();
+            if (id == null) throw new InvalidDataException("Missing program enrollment");
+            var root = ProgramCompletionParser.Parse(index.Html, id);
+            return Matches(root.CultivateType) || string.IsNullOrEmpty(root.CultivateType) ? [root] : [];
+        }
+
+        var results = new List<ProgramModule>();
+        foreach (var plan in plans.Where(plan => Matches(plan.Type)))
+        {
+            var detail = await _rateLimitExecutor.ExecuteAsync([plan.StudentId], () => Fetch($"{indexUrl}/info/{plan.StudentId}"));
+            var root = ProgramCompletionParser.Parse(detail.Html, plan.StudentId);
+            if (!string.IsNullOrWhiteSpace(root.CultivateType) && root.CultivateType != plan.Type)
+                throw new InvalidDataException("Unexpected program type");
+            results.Add(root with { CultivateType = plan.Type });
+        }
+        return results.ToArray();
     }
 
     private static List<PlanCourse> GetPlanCourses(ProgramModel result)
