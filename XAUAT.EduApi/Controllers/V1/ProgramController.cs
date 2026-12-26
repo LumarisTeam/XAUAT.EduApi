@@ -57,6 +57,40 @@ public class ProgramController(
         }
     }
 
+    [HttpGet("Modules")]
+    [ProducesResponseType(typeof(ApiResponse<ProgramModule[]>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status500InternalServerError)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ApiResponse<ProgramModule[]>>> GetModules([FromQuery] string? type = null)
+    {
+        try
+        {
+            var cookie = Request.GetEduAuthCookie();
+            var result = await program.GetModules(cookie, HttpContext.GetResolvedStudentIds(), type);
+            return Ok(SuccessResponse(result));
+        }
+        catch (Exceptions.StudentCooldownException)
+        {
+            return RateLimited(ApiMessageKey.EduSystemRateLimited);
+        }
+        catch (Exceptions.UnAuthenticationError)
+        {
+            return Unauthorized(ErrorResponse(ApiCodes.AuthFailed,
+                Message(ApiMessageKey.AuthenticationFailed)));
+        }
+        catch (Exceptions.RateLimitException)
+        {
+            return RateLimited(ApiMessageKey.EduSystemRateLimited);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to get program modules");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ErrorResponse(ApiCodes.DataFetchFailed, Message(ApiMessageKey.ProgramFetchFailed)));
+        }
+    }
+
     [HttpGet("GetDic")]
     [ProducesResponseType(typeof(ApiResponse<Dictionary<string, List<PlanCourse>>>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
