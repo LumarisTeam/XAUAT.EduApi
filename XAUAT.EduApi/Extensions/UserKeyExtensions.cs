@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
@@ -27,6 +28,13 @@ public static class UserKeyExtensions
     public static IServiceCollection AddUserKeyServices(
         this IServiceCollection services, ServiceConfiguration configuration)
     {
+        // 与 Luminous 的学校代码规则一致。代码不合规时签发的密钥永远无法路由，所以直接拒绝启动。
+        if (!Regex.IsMatch(configuration.SchoolCode, @"\A[A-Z0-9_-]{1,20}\z"))
+        {
+            throw new InvalidOperationException(
+                "SCHOOL_CODE 无效：必须与 Luminous 学校表中的代码一致，只能包含大写字母、数字、下划线和连字符，最多 20 个字符。");
+        }
+
         services.AddKeyedSingleton<IDataProtectionProvider>(UserKeyProtectionProvider.ServiceKey,
             (provider, _) => new UserKeyProtectionProvider(
                 provider.GetRequiredService<IDataProtectionProvider>(), configuration.UserKeysDataProtectionPath));

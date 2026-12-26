@@ -59,6 +59,35 @@ public sealed class UserKeyExtensionsTests : IDisposable
         Assert.Equal("secret", UserKeyProtector(restarted).Unprotect(ciphertext));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("xauat")]
+    [InlineData("XAUAT.X")]
+    [InlineData("XAUAT\n")]
+    [InlineData("ABCDEFGHIJKLMNOPQRSTU")]
+    public void Should_refuse_to_start_when_school_code_cannot_be_routed(string code)
+    {
+        var configuration = new ServiceConfiguration { SchoolCode = code };
+
+        var error = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddUserKeyServices(configuration));
+
+        Assert.Contains("SCHOOL_CODE", error.Message);
+    }
+
+    [Theory]
+    [InlineData(null, "XAUAT")]
+    [InlineData(" nwpu ", "NWPU")]
+    public void Should_read_school_code_from_environment(string? value, string expected)
+    {
+        var previous = Environment.GetEnvironmentVariable("SCHOOL_CODE");
+        try
+        {
+            Environment.SetEnvironmentVariable("SCHOOL_CODE", value);
+            Assert.Equal(expected, ServiceConfiguration.FromEnvironment().SchoolCode);
+        }
+        finally { Environment.SetEnvironmentVariable("SCHOOL_CODE", previous); }
+    }
+
     [Fact]
     public void Should_not_move_shared_key_ring_when_dedicated_directory_is_configured()
     {

@@ -2,6 +2,7 @@ using EduApi.Data.Models;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using XAUAT.EduApi.Extensions;
 using XAUAT.EduApi.Services;
 using XAUAT.EduApi.Tests.TestSupport;
 
@@ -23,7 +24,7 @@ public class UserAccessLifecycleTests
     public async Task Should_keep_one_snapshot_when_first_syncs_race()
     {
         using var factory = await SqliteContextFactory.CreateAsync();
-        var service = new UserAccessService(factory);
+        var service = new UserAccessService(factory, new ServiceConfiguration());
         factory.BeforeNextSave = () => service.SaveSnapshot("a", "first", Month);
 
         await service.SaveSnapshot("a", "second", Month);
@@ -35,7 +36,7 @@ public class UserAccessLifecycleTests
     public async Task Should_write_snapshot_again_when_row_is_deleted_during_sync()
     {
         using var factory = await SqliteContextFactory.CreateAsync();
-        var service = new UserAccessService(factory);
+        var service = new UserAccessService(factory, new ServiceConfiguration());
         await service.SaveSnapshot("a", "old", Month);
         factory.BeforeNextSave = async () =>
         {
@@ -52,7 +53,7 @@ public class UserAccessLifecycleTests
     public async Task Should_keep_refreshed_snapshot_without_key_until_grace_period_ends()
     {
         using var factory = await SqliteContextFactory.CreateAsync();
-        var service = new UserAccessService(factory);
+        var service = new UserAccessService(factory, new ServiceConfiguration());
         var cleanup = new UserAccessCleanupService(factory, NullLogger<UserAccessCleanupService>.Instance);
         async Task Age()
         {
@@ -75,7 +76,7 @@ public class UserAccessLifecycleTests
     public async Task Should_move_keys_and_drop_old_snapshot_when_student_id_set_changes()
     {
         using var factory = await SqliteContextFactory.CreateAsync();
-        var service = new UserAccessService(factory);
+        var service = new UserAccessService(factory, new ServiceConfiguration());
         var protector = new EphemeralDataProtectionProvider().CreateProtector("test");
         var old = Subject("111");
         var current = Subject("222", "111");
@@ -100,7 +101,7 @@ public class UserAccessLifecycleTests
     public async Task Should_not_move_keys_when_ids_only_share_a_substring_or_namespace(string other)
     {
         using var factory = await SqliteContextFactory.CreateAsync();
-        var service = new UserAccessService(factory);
+        var service = new UserAccessService(factory, new ServiceConfiguration());
         var key = await service.Issue(other, "mcp", "pc", "courses:read", TimeSpan.FromDays(1));
 
         Assert.Equal(0, await service.AdoptOverlappingSubjects(Subject("111")));

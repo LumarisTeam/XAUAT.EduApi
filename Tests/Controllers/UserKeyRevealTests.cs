@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using XAUAT.EduApi.Controllers.V1;
 using XAUAT.EduApi.Interfaces;
+using XAUAT.EduApi.Extensions;
 using XAUAT.EduApi.Services;
 
 namespace XAUAT.EduApi.Tests.Controllers;
@@ -20,7 +21,7 @@ public class UserKeyRevealTests
         var options = new DbContextOptionsBuilder<EduContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         var factory = new Mock<IDbContextFactory<EduContext>>();
         factory.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => new EduContext(options));
-        var keys = new UserAccessService(factory.Object);
+        var keys = new UserAccessService(factory.Object, new ServiceConfiguration());
         var protection = new EphemeralDataProtectionProvider();
         var issued = await keys.CreateOnce("owner", Guid.NewGuid().ToString("N"), "mcp", "pc", "courses:read", 90, protection.CreateProtector("user-key-creation-replay-v1"));
         var ownerSession = await keys.Issue("owner", "session", "", "", TimeSpan.FromMinutes(10));

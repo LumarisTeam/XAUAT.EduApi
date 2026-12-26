@@ -5,16 +5,22 @@ using Microsoft.AspNetCore.DataProtection;
 using EduApi.Data;
 using EduApi.Data.Models;
 using Microsoft.EntityFrameworkCore;
+using XAUAT.EduApi.Extensions;
 namespace XAUAT.EduApi.Services;
 
-public class UserAccessService(IDbContextFactory<EduContext> factory)
+public class UserAccessService(IDbContextFactory<EduContext> factory, ServiceConfiguration configuration)
 {
+    /// MCP keys name the school because Luminous serves every school and has to find the issuer.
+    /// Other credentials are only ever sent to this service.
+    private string Prefix(string purpose) => purpose == "mcp" ? $"lum_mcp_{configuration.SchoolCode}." : $"lum_{purpose}_";
+    private string NewToken(string purpose, string id) =>
+        $"{Prefix(purpose)}{id}." + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     public static string Digest(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
     public static bool HasScope(UserAccessRecord record, string scope) => record.Scopes.Split(' ').Contains(scope);
     public async Task<(UserAccessRecord Record, string Token)> Issue(string subject, string purpose, string name, string scopes, TimeSpan ttl, string parent = "")
     {
         var id = Guid.NewGuid().ToString("N");
-        var token = $"lum_{purpose}_{id}." + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var token = NewToken(purpose, id);
         var record = new UserAccessRecord { Id = id, Subject = subject, Purpose = purpose, Name = name, Scopes = scopes, Digest = Digest(token), ExpiresAt = DateTime.UtcNow.Add(ttl), ParentId = parent };
         await using var db = await factory.CreateDbContextAsync();
         db.UserAccessRecords.Add(record);
@@ -43,7 +49,7 @@ public class UserAccessService(IDbContextFactory<EduContext> factory)
         }
         if (existing != null) return Recover(existing);
         if (requireSnapshot && !await db.UserAccessRecords.AnyAsync(k => k.Subject == subject && k.Purpose == "snapshot" && k.ExpiresAt > DateTime.UtcNow)) throw new InvalidOperationException("sync_required");
-        var token = $"lum_{purpose}_{id}." + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var token = NewToken(purpose, id);
         var record = new UserAccessRecord { Id = id, Subject = subject, Purpose = purpose, Name = name, Scopes = scopes, Digest = Digest(token), ExpiresAt = DateTime.UtcNow.AddDays(days), ProtectedSecret = protector.Protect(token), Payload = JsonSerializer.Serialize(new Replay(fingerprint, "")) };
         db.UserAccessRecords.Add(record);
         try { await db.SaveChangesAsync(); }
@@ -136,10 +142,11 @@ public class UserAccessService(IDbContextFactory<EduContext> factory)
 
     public async Task<UserAccessRecord?> Validate(string token, string purpose)
     {
-        if (token.Length > 256 || !token.StartsWith($"lum_{purpose}_")) return null;
-        var pieces = token.Split('.');
+        var prefix = Prefix(purpose);
+        if (token.Length > 256 || !token.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var pieces = token[prefix.Length..].Split('.');
         if (pieces.Length != 2) return null;
-        var id = pieces[0][($"lum_{purpose}_").Length..];
+        var id = pieces[0];
         await using var db = await factory.CreateDbContextAsync();
         var key = await db.UserAccessRecords.FindAsync(id);
         if (key == null || key.Purpose != purpose || key.RevokedAt != null || key.ExpiresAt <= DateTime.UtcNow ||

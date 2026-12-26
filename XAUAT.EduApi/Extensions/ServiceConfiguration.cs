@@ -54,7 +54,13 @@ public class ServiceConfiguration
     public string? UserKeysDataProtectionPath { get; set; }
 
     /// <summary>
-    /// 与 Luminous 共用的服务凭据，至少 32 个字符。缺失时 <c>/v1/internal/*</c> 拒绝所有请求。
+    /// 本服务所属学校在 Luminous 学校表中的代码，写入 MCP 用户密钥，Luminous 据此找到签发密钥的学校。
+    /// 签发过密钥后不要修改，否则已有的 MCP 密钥全部失效。
+    /// </summary>
+    public string SchoolCode { get; set; } = "XAUAT";
+
+    /// <summary>
+    /// 与 Luminous 共用的服务凭据，每个学校单独一份，至少 32 个字符。缺失时 <c>/v1/internal/*</c> 拒绝所有请求。
     /// </summary>
     public string? LuminousInternalToken { get; set; }
 
@@ -75,6 +81,7 @@ public class ServiceConfiguration
             UnifiedAuthAllowedHosts = EnvironmentVariableHelper.GetString(
                 "UNIFIED_AUTH_ALLOWED_HOSTS", "UnifiedAuth__AllowedHosts"),
             UserKeysDataProtectionPath = EnvironmentVariableHelper.GetString("USER_KEYS_DATA_PROTECTION_PATH"),
+            SchoolCode = EnvironmentVariableHelper.GetStringOrDefault("XAUAT", "SCHOOL_CODE").Trim().ToUpperInvariant(),
             LuminousInternalToken = EnvironmentVariableHelper.GetString("LUMINOUS_INTERNAL_TOKEN")
         };
     }

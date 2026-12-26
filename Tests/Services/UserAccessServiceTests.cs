@@ -2,6 +2,7 @@ using EduApi.Data;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Moq;
+using XAUAT.EduApi.Extensions;
 using XAUAT.EduApi.Services;
 namespace XAUAT.EduApi.Tests.Services;
 public class UserAccessServiceTests
@@ -11,7 +12,7 @@ public class UserAccessServiceTests
         var options = new DbContextOptionsBuilder<EduContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         var factory = new Mock<IDbContextFactory<EduContext>>();
         factory.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => new EduContext(options));
-        return (new UserAccessService(factory.Object), factory.Object);
+        return (new UserAccessService(factory.Object, new ServiceConfiguration()), factory.Object);
     }
     [Fact]
     public async Task Should_preserve_key_across_management_sessions_and_reject_wrong_purpose()
@@ -24,6 +25,25 @@ public class UserAccessServiceTests
         Assert.Null(await service.Validate(issued.Token, "cal"));
         Assert.Null(await service.Validate(issued.Token + "x", "mcp"));
         Assert.NotEqual(issued.Token, issued.Record.Digest);
+    }
+    [Fact]
+    public async Task Should_name_school_in_mcp_keys_and_reject_keys_of_other_schools()
+    {
+        var (xauat, factory) = Create();
+        var nwpu = new UserAccessService(factory, new ServiceConfiguration { SchoolCode = "NW-PU_1" });
+        var protector = new EphemeralDataProtectionProvider().CreateProtector("test");
+        var issued = await xauat.Issue("a", "mcp", "pc", "exams:read", TimeSpan.FromDays(1));
+        var created = await nwpu.CreateOnce("a", Guid.NewGuid().ToString("N"), "mcp", "pc", "exams:read", 90, protector);
+        var cal = await nwpu.Issue("a", "cal", "phone", "calendar:read", TimeSpan.FromDays(1));
+
+        Assert.StartsWith($"lum_mcp_XAUAT.{issued.Record.Id}.", issued.Token);
+        Assert.StartsWith($"lum_mcp_NW-PU_1.{created.Record.Id}.", created.Token);
+        Assert.StartsWith($"lum_cal_{cal.Record.Id}.", cal.Token);
+        Assert.NotNull(await xauat.Validate(issued.Token, "mcp"));
+        Assert.NotNull(await nwpu.Validate(created.Token!, "mcp"));
+        Assert.Null(await nwpu.Validate(issued.Token, "mcp"));
+        Assert.Null(await xauat.Validate(created.Token!, "mcp"));
+        Assert.Null(await xauat.Validate(issued.Token.Replace("XAUAT.", ""), "mcp"));
     }
     [Fact]
     public async Task Should_reject_existing_grant_when_parent_revoked()
