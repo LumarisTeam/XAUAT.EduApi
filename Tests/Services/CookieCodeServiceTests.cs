@@ -104,6 +104,35 @@ public class CookieCodeServiceTests
     }
 
     [Fact]
+    public async Task ResolveCode_ShouldSeparateServerErrorFromUnresolvedCookie_AndRefreshCachedIdentity()
+    {
+        await using var services = new ServiceCollection().AddLogging().AddCacheServices().BuildServiceProvider();
+        var status = HttpStatusCode.ServiceUnavailable;
+        var handler = new Mock<HttpMessageHandler>();
+        handler.Protected()
+            .Setup<Task<HttpResponseMessage>>("SendAsync", ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(() => new HttpResponseMessage(status)
+            {
+                Content = new StringContent("<html><input value=\"123456\"></html>")
+            });
+        _mockHttpClientFactory.Setup(x => x.CreateClient(It.IsAny<string>()))
+            .Returns(() => new HttpClient(handler.Object, disposeHandler: false));
+        var service = new CookieCodeService(_mockHttpClientFactory.Object, services.GetRequiredService<ICacheService>());
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => service.ResolveCode("test-cookie", false));
+        Assert.Equal("", await service.GetCode("test-cookie"));
+
+        status = HttpStatusCode.OK;
+        Assert.Equal("123456", await service.ResolveCode("test-cookie", false));
+
+        status = HttpStatusCode.Forbidden;
+        Assert.Equal("123456", await service.ResolveCode("test-cookie", false));
+        Assert.Equal("", await service.ResolveCode("test-cookie", true));
+        Assert.Equal("", await service.GetCode("test-cookie"));
+    }
+
+    [Fact]
     public async Task GetCode_ShouldThrowUnAuthenticationError_WhenResponseContainsLoginPage()
     {
         // Arrange

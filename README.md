@@ -55,6 +55,8 @@ cp .env.example .env
 | UNIFIED_AUTH_ALLOWED_HOSTS | 通用统一身份认证允许访问的目标域名（逗号分隔，支持 `*.域` 与 `*`；内置默认 `*.edu.cn` 且只能追加） | `*.example.com` |
 | LOG_VIEW_TOKEN | 日志接口访问令牌（设置后启用鉴权；需与 XAUAT.PaymentAPI 同值） | `change-me` |
 | LOG_DB_PATH | 日志库（SQLite）路径，留空为 `logs/logs.db` | `/app/logs/logs.db` |
+| LUMINOUS_INTERNAL_TOKEN | 与 Luminous 共用的服务凭据，两边同值，至少 32 个字符；缺失或过短时 MCP 用户密钥不可用，启动时会有警告 | `openssl rand -hex 32` 的输出 |
+| USER_KEYS_DATA_PROTECTION_PATH | 用户密钥专用的密钥环目录，需持久化并与数据库分开备份；留空则与应用共用密钥环，启动时会有警告。生产 compose 已固定为 `/app/user-keys` | `/app/user-keys` |
 
 ## 部署方式
 
@@ -86,6 +88,9 @@ sed -i 's/^ASPNETCORE_ENVIRONMENT=.*/ASPNETCORE_ENVIRONMENT=Production/' .env
 sed -i 's#^PAYMENT_API_BASE_URL=.*#PAYMENT_API_BASE_URL=http://xauat-paymentapi:8080#' .env
 chmod 600 .env
 ```
+
+`LUMINOUS_INTERNAL_TOKEN` 需要另外填写，与 Luminous 使用同一个值。用户密钥的密钥环存放在命名卷
+`user-key-ring`，请与数据库分开备份；丢失后已保存的用户密钥无法解密。
 
 `PAYMENT_API_BASE_URL` 是必需项，缺失时 EduApi 启动即失败。登录没有上游服务——EduApi 自己
 做 CAS/UAAP 握手，`REDIS` 就是登录缓存与封禁状态的存放处（留空则退化为无缓存、无限流）。

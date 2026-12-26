@@ -5,10 +5,15 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      # 用户密钥专用的密钥环目录，必须与下面 user-key-ring 卷的挂载点一致，因此写死在这里，
+      # 不从 .env 读取。丢失这个卷就无法再解开已保存的用户密钥，请单独备份。
+      USER_KEYS_DATA_PROTECTION_PATH: /app/user-keys
     ports:
       - "${APP_PORT:-8080}:8080"
     volumes:
       - app-logs:/app/logs
+      - user-key-ring:/app/user-keys
     networks:
       xauat-net:
         aliases:
@@ -16,6 +21,7 @@ services:
 
 volumes:
   app-logs:
+  user-key-ring:
 
 networks:
   # 与 XAUAT.PaymentAPI 共用，让 .env 里的 PAYMENT_API_BASE_URL

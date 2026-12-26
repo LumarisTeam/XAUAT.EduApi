@@ -21,6 +21,12 @@ public interface IExamService
         string language = "zh",
         IEnumerable<string>? requestStudentIds = null);
 
+    /// <summary>
+    /// 只返回上游确认过的考试安排（可来自仍有效的缓存）。未登录、限流、上游失败或结果无法确认时抛异常，
+    /// 不回退到库内旧记录。
+    /// </summary>
+    Task<ExamResponse> GetConfirmedExamArrangementsAsync(string cookie, string id);
+
     Task<SemesterItem> GetThisSemester(string cookie, string language = "zh");
 }
 
@@ -82,13 +88,52 @@ public class ExamService(
             () => GetExamArrangementAsync(cookie, s, language, [s]))).ToArray();
         var allResults = await Task.WhenAll(tasks).ConfigureAwait(false);
 
-        // 合并结果
+        return MergeResults(allResults);
+    }
+
+    public async Task<ExamResponse> GetConfirmedExamArrangementsAsync(string cookie, string id)
+    {
+        if (testAccountResolver?.IsTestAccount(cookie: cookie, studentId: id) == true)
+        {
+            return await testDataProvider!.GetExamResponseAsync();
+        }
+
+        var ids = id.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (ids.Length == 0) throw new ArgumentException("学号不能为空", nameof(id));
+
+        return MergeResults(await Task.WhenAll(ids.Select(s => EduSystemThrottler.ThrottleAsync(
+            () => GetConfirmedExamArrangementAsync(cookie, s)))));
+    }
+
+    private async Task<ExamResponse> GetConfirmedExamArrangementAsync(string cookie, string id)
+    {
+        var key = CacheKeys.ExamArrangement(id);
+        var cached = await cacheService.GetAsync<ExamResponse>(key);
+        // 上游结果的 CanClick 总与是否有考试一致；不一致的是升级前写入、还没有 IsUnconfirmed 标记的旧记录。
+        if (cached is { IsUnconfirmed: false, Error: null } && cached.CanClick == cached.Exams.Count > 0)
+        {
+            return cached;
+        }
+
+        var response = await FetchExamArrangementAsync(cookie, id, "zh", [id], allowStoredRecords: false);
+        if (response.IsUnconfirmed || response.Error != null)
+        {
+            throw new InvalidDataException("考试系统返回的结果无法确认");
+        }
+
+        await cacheService.SetAsync(key, response, TimeSpan.FromHours(1));
+        return response;
+    }
+
+    private static ExamResponse MergeResults(ExamResponse[] results)
+    {
         var examResponse = new ExamResponse
         {
-            CanClick = allResults.Any(result => result.CanClick || result.Exams.Count > 0),
-            Error = allResults.FirstOrDefault(result => result.Error != null)?.Error
+            CanClick = results.Any(result => result.CanClick || result.Exams.Count > 0),
+            Error = results.FirstOrDefault(result => result.Error != null)?.Error,
+            IsUnconfirmed = results.Any(result => result.IsUnconfirmed)
         };
-        foreach (var result in allResults)
+        foreach (var result in results)
         {
             examResponse.Exams.AddRange(result.Exams);
         }
@@ -175,7 +220,8 @@ public class ExamService(
         string cookie,
         string? id,
         string language,
-        IEnumerable<string>? requestStudentIds)
+        IEnumerable<string>? requestStudentIds,
+        bool allowStoredRecords = true)
     {
         try
         {
@@ -209,10 +255,16 @@ public class ExamService(
 
                     if (!response.IsSuccessStatusCode)
                         throw new InvalidDataException($"考试系统返回 HTTP {(int)response.StatusCode}");
-                    var examData = ParseNow(content);
+                    var (examData, emptyConfirmed) = ParseNow(content);
                     if (examData != null!)
                     {
-                        if (string.IsNullOrEmpty(id) || examData.Count <= 0)
+                        if (examData.Count <= 0 && !emptyConfirmed)
+                        {
+                            logger.LogWarning("考试表没有可识别的考试，也不能确认为空，studentId: {StudentId}", id);
+                            return new ExamResponse { IsUnconfirmed = true };
+                        }
+
+                        if (string.IsNullOrEmpty(id))
                         {
                             return new ExamResponse
                             {
@@ -250,7 +302,7 @@ public class ExamService(
         catch (Exception ex) when (ex is RateLimitException or UnAuthenticationError)
         {
             // 限流执行器已记录冷却，此处仍可返回已有考试安排。
-            if (string.IsNullOrEmpty(id)) throw;
+            if (string.IsNullOrEmpty(id) || !allowStoredRecords) throw;
 
             var data = await examRepository.GetByStudentIdAsync(id);
             var exams = data.Select(x => new ExamInfo
@@ -262,13 +314,18 @@ public class ExamService(
             }).ToList();
             if (exams.Count == 0) throw;
 
-            return new ExamResponse { Exams = exams };
+            return new ExamResponse { Exams = exams, IsUnconfirmed = true };
         }
     }
 
-    private List<ExamInfo> ParseNow(string html)
+    /// <summary>
+    /// 解析考试页。<c>EmptyConfirmed</c> 只在结果为空时有意义：考试表存在、没有认不出来的行，
+    /// 且页面内嵌的座位数据也没有考试。
+    /// </summary>
+    private static (List<ExamInfo> Exams, bool EmptyConfirmed) ParseNow(string html)
     {
         var result = new List<ExamInfo>();
+        var emptyConfirmed = true;
         try
         {
             // 1. 座位矩阵来自页面内嵌的 studentExamList JSON。
@@ -284,12 +341,18 @@ public class ExamService(
             var rows = htmlDoc.DocumentNode.SelectNodes("//table[@id='exams']//tr");
             if (htmlDoc.DocumentNode.SelectSingleNode("//table[@id='exams']") == null)
                 throw new InvalidDataException("考试页面缺少考试表格");
-            if (rows == null) return [];
+            emptyConfirmed = examList.Count == 0;
+            if (rows == null) return ([], emptyConfirmed);
 
             foreach (var row in rows)
             {
                 var tds = row.SelectNodes("td");
-                if (tds == null! || tds.Count < 4) continue;
+                if (tds == null!) continue;
+                if (tds.Count < 4)
+                {
+                    emptyConfirmed &= tds.Count == 1 && EmptyTableRegex.IsMatch(tds[0].InnerText);
+                    continue;
+                }
 
                 var courseName = tds[0].InnerText.Trim();
                 var time = tds[1].InnerText.Trim().Replace('~', '-');
@@ -316,8 +379,13 @@ public class ExamService(
             throw new InvalidDataException("解析考试页面失败", ex);
         }
 
-        return result;
+        return (result, emptyConfirmed);
     }
+
+    /// <summary>空表里的单格占位行，例如「暂无数据」。</summary>
+    private static readonly Regex EmptyTableRegex = new(
+        @"^\s*$|暂无|没有|未查|未安排|无.{0,6}(数据|考试|记录|安排)|no\s+(data|exam|record)",
+        RegexOptions.IgnoreCase);
 
     /// <summary>
     /// 从页面内嵌的 <c>&lt;script&gt;</c> 中取出 <c>studentExamList</c> 座位矩阵。

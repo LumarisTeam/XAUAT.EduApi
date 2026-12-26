@@ -122,6 +122,17 @@ public class CalendarServiceTests
     }
 
     [Fact]
+    public void Render_ShouldOmitSeatLabel_WhenSeatIsEmpty()
+    {
+        SetSemesterStart(new DateTime(2026, 3, 1));
+        var exams = new ExamResponse { Exams = [new ExamInfo { Name = "测试", Time = "2026-06-22 14:00-16:00", Location = "教学楼B202", Seat = "" }] };
+
+        var ics = Encoding.UTF8.GetString(CreateService().Render([], exams, null));
+
+        Assert.Contains("LOCATION:教室: 教学楼B202\r\n", ics, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task GenerateAsync_ShouldDropPastEvents_WhenFilterIsFuture()
     {
         var pastStart = SchoolClock.Now.AddDays(-70);

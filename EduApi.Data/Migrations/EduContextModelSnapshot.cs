@@ -22,6 +22,25 @@ namespace EduApi.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("EduApi.Data.Models.UserAccessRecord", b =>
+            {
+                b.Property<string>("Id").IsRequired().HasColumnType("text");
+                b.Property<string>("Subject").IsRequired().HasColumnType("text");
+                b.Property<string>("Purpose").IsRequired().HasColumnType("text");
+                b.Property<string>("Name").IsRequired().HasColumnType("text");
+                b.Property<string>("Scopes").IsRequired().HasColumnType("text");
+                b.Property<string>("Digest").IsRequired().HasColumnType("text");
+                b.Property<string>("ParentId").IsRequired().HasColumnType("text");
+                b.Property<string>("Payload").IsRequired().HasColumnType("text");
+                b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                b.Property<DateTime>("ExpiresAt").HasColumnType("timestamp with time zone");
+                b.Property<DateTime?>("RevokedAt").HasColumnType("timestamp with time zone");
+                b.Property<DateTime?>("LastUsedAt").HasColumnType("timestamp with time zone");
+                b.Property<string>("ProtectedSecret").IsRequired().ValueGeneratedOnAdd().HasColumnType("text").HasDefaultValue("");
+                b.HasKey("Id");
+                b.ToTable("UserAccessRecords");
+            });
+
             modelBuilder.Entity("EduApi.Data.Models.ElectricityNotificationLog", b =>
                 {
                     b.Property<string>("Id")

@@ -25,9 +25,13 @@ fi
 # 且 prod.env 里要有 PAYMENT_API_BASE_URL（缺失时 EduApi 启动即失败）。
 NETWORK_NAME="${NETWORK_NAME:-xauat-net}"
 sudo docker network inspect "$NETWORK_NAME" >/dev/null 2>&1 || sudo docker network create "$NETWORK_NAME"
+# 用户密钥的密钥环必须放在命名卷里：本脚本每次都会删掉旧容器，不挂卷就无法再解开已保存的密钥。
+# 卷名与 deploy/ 下的 compose（project 为 xauat-eduapi）一致，两种部署方式切换后仍是同一份密钥环。
 sudo docker run -d \
   --name xauat-eduapi \
   --network "$NETWORK_NAME" \
   -p "${PART}:8080" \
   --env-file ./prod.env \
+  -e USER_KEYS_DATA_PROTECTION_PATH=/app/user-keys \
+  -v xauat-eduapi_user-key-ring:/app/user-keys \
   xauat-eduapi:latest

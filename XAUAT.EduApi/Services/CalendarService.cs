@@ -54,6 +54,11 @@ public class CalendarService(
         var courses = await coursesTask;
         var exams = await examsTask;
 
+        return Render(courses, exams, filter);
+    }
+
+    public byte[] Render(List<CourseActivity> courses, ExamResponse exams, string? filter)
+    {
         var onlyFuture = string.Equals(filter, "future", StringComparison.Ordinal);
 
         var examEvents = BuildExamEvents(exams.Exams, onlyFuture);
@@ -94,7 +99,9 @@ public class CalendarService(
                 End: end,
                 Summary: $"{exam.Name}考试",
                 Description: $"考试时间: {exam.Time}",
-                Location: $"教室: {exam.Location} 座位号: {exam.Seat}",
+                Location: string.IsNullOrEmpty(exam.Seat)
+                    ? $"教室: {exam.Location}"
+                    : $"教室: {exam.Location} 座位号: {exam.Seat}",
                 AlarmDescription: $"{exam.Name}考试即将开始！",
                 AlarmMinutesBefore: ExamAlarmMinutes));
         }

@@ -613,6 +613,127 @@ public class ExamServiceTests
     #endregion
 
     // ------------------------------------------------------------------
+    // 共享数据同步：旧记录只能给旧接口兜底，不能当作最新数据
+    // ------------------------------------------------------------------
+
+    private const string LimitedPage = "<html>系统限流中</html>";
+    private const string OneExamPage = "<table id=\"exams\"><tr><td>软件工程</td><td>2026-07-13 14:00~16:00</td><td>B202</td><td>12</td></tr></table>";
+
+    private void SetExamPage(Func<string> page)
+    {
+        var handler = new Mock<HttpMessageHandler>();
+        handler.Protected().Setup<Task<HttpResponseMessage>>("SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(() => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(page()) });
+        _httpClientFactoryMock.Setup(m => m.CreateClient(It.IsAny<string>()))
+            .Returns(() => new HttpClient(handler.Object, false));
+    }
+
+    private void SetStoredExam()
+        => _examRepositoryMock.Setup(x => x.GetByStudentIdAsync("123"))
+            .ReturnsAsync([new ExamRecord { Name = "旧考试", Time = "2026-07-01 08:00-10:00", Location = "A101" }]);
+
+    /// <summary>缓存经过 JSON 往返，与 Redis 一致，借此确认标记能随缓存保存。</summary>
+    private void UseJsonCache()
+    {
+        var store = new ConcurrentDictionary<string, string>();
+        ExamResponse? Read(string key) => store.TryGetValue(key, out var json)
+            ? System.Text.Json.JsonSerializer.Deserialize<ExamResponse>(json) : null;
+        void Write(string key, ExamResponse? value) => store[key] = System.Text.Json.JsonSerializer.Serialize(value);
+        _cacheServiceMock.Setup(m => m.GetAsync<ExamResponse>(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string key, CancellationToken _) => Read(key));
+        _cacheServiceMock.Setup(m => m.SetAsync(It.IsAny<string>(), It.IsAny<ExamResponse?>(), It.IsAny<TimeSpan?>(),
+                It.IsAny<CacheLevel>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string key, ExamResponse? value, TimeSpan? _, CacheLevel _, int _, CancellationToken _) =>
+            {
+                Write(key, value);
+                return true;
+            });
+        _cacheServiceMock.Setup(m => m.GetOrCreateAsync(It.IsAny<string>(), It.IsAny<Func<Task<ExamResponse>>>(),
+                It.IsAny<TimeSpan?>(), It.IsAny<CacheLevel>(), It.IsAny<int>(), It.IsAny<CancellationToken>(), It.IsAny<bool>()))
+            .Returns(async (string key, Func<Task<ExamResponse>> factory, TimeSpan? _, CacheLevel _, int _, CancellationToken _, bool _) =>
+            {
+                if (Read(key) is { } hit) return hit;
+                var value = await factory();
+                Write(key, value);
+                return value;
+            });
+    }
+
+    [Theory]
+    [InlineData(LimitedPage, typeof(XAUAT.EduApi.Exceptions.RateLimitException))]
+    [InlineData("<html>登入页面</html>", typeof(XAUAT.EduApi.Exceptions.UnAuthenticationError))]
+    public async Task ConfirmedExams_ShouldNotUseStoredRecords_EvenWhenServedFromCache(string page, Type expected)
+    {
+        UseJsonCache();
+        SetStoredExam();
+        SetExamPage(() => page);
+
+        // 旧接口照旧拿到库内记录，并把它写进缓存。
+        var fallback = await _examService.GetExamArrangementsAsync("cookie", "123");
+        Assert.Equal("旧考试", Assert.Single(fallback.Exams).Name);
+        Assert.Null(fallback.Error);
+
+        await Assert.ThrowsAsync(expected, () => _examService.GetConfirmedExamArrangementsAsync("cookie", "123"));
+
+        page = OneExamPage;
+        Assert.Equal("软件工程", Assert.Single((await _examService.GetConfirmedExamArrangementsAsync("cookie", "123")).Exams).Name);
+        Assert.Equal("软件工程", Assert.Single((await _examService.GetExamArrangementsAsync("cookie", "123")).Exams).Name);
+    }
+
+    [Fact]
+    public async Task ConfirmedExams_ShouldReuseConfirmedCache_ButNotUnmarkedFallbackFromOlderVersion()
+    {
+        UseJsonCache();
+        var page = OneExamPage;
+        SetExamPage(() => page);
+        await _examService.GetExamArrangementsAsync("cookie", "123");
+        page = LimitedPage;
+        Assert.Single((await _examService.GetConfirmedExamArrangementsAsync("cookie", "123")).Exams);
+
+        await _cacheServiceMock.Object.SetAsync(CacheKeys.ExamArrangement("123"),
+            new ExamResponse { Exams = [new ExamInfo { Name = "旧考试" }], CanClick = false });
+        await Assert.ThrowsAsync<XAUAT.EduApi.Exceptions.RateLimitException>(() =>
+            _examService.GetConfirmedExamArrangementsAsync("cookie", "123"));
+    }
+
+    [Theory]
+    [InlineData("<table id=\"exams\"></table>")]
+    [InlineData("<table id=\"exams\"><tr><th>课程</th></tr><tr><td colspan=\"4\">暂无数据</td></tr></table>")]
+    public async Task ConfirmedEmptyResult_ShouldClearStoredRecords(string page)
+    {
+        SetExamPage(() => page);
+
+        Assert.Empty((await _examService.GetConfirmedExamArrangementsAsync("cookie", "123")).Exams);
+
+        _examRepositoryMock.Verify(x => x.MergeStudentExamsAsync("123",
+            It.Is<IEnumerable<ExamRecord>>(records => !records.Any())), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("<table id=\"exams\"><tr><td>软件工程</td><td>B202</td></tr></table>")]
+    [InlineData("<table id=\"exams\"><tr><td colspan=\"4\">系统繁忙</td></tr></table>")]
+    [InlineData("<script>var studentExamList = [{'id':1,'seatNo':12}];</script><table id=\"exams\"></table>")]
+    [InlineData("<html>unexpected page</html>")]
+    public async Task UnconfirmedEmptyResult_ShouldKeepStoredRecords_AndNotBePublished(string page)
+    {
+        UseJsonCache();
+        SetExamPage(() => page);
+
+        Assert.Empty((await _examService.GetExamArrangementsAsync("cookie", "123")).Exams);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            _examService.GetConfirmedExamArrangementsAsync("cookie", "123"));
+
+        _examRepositoryMock.Verify(x => x.MergeStudentExamsAsync(It.IsAny<string>(),
+            It.IsAny<IEnumerable<ExamRecord>>()), Times.Never);
+    }
+
+    [Fact]
+    public void ExamResponse_ShouldSerializeLikeBefore_WhenResultIsConfirmed()
+        => Assert.Equal("""{"Exams":[],"CanClick":false,"Error":null}""",
+            System.Text.Json.JsonSerializer.Serialize(new ExamResponse()));
+
+    // ------------------------------------------------------------------
     // ParseExamTimeRange：日历要的是**校本部本地墙钟**的起止，和 ExamRecord.ExamTime
     // 那条 UTC 路径不是一回事。下面的用例就是把这两条语义分开钉住。
     // ------------------------------------------------------------------

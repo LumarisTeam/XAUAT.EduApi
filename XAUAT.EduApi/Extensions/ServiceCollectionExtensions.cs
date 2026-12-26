@@ -379,6 +379,7 @@ public static class ServiceCollectionExtensions
                         QueueProcessingOrder = QueueProcessingOrder.OldestFirst
                     });
                 });
+                options.AddUserKeyPolicies();
             });
 
             return services;
@@ -450,6 +451,7 @@ public static class ServiceCollectionExtensions
                 .AddCacheServices() // 添加缓存服务
                 .AddRepositoryServices()
                 .AddBusinessServices(configuration)
+                .AddUserKeyServices(configuration)
                 .AddHttpClientServices()
                 .AddRateLimiterServices();
 

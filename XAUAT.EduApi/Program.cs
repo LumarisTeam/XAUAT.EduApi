@@ -24,6 +24,7 @@ SelfLog.Enable(Console.Error);
 // 统一日志配置：控制台 + 本地 SQLite（供 /Logs 分页查询）。
 var serilogLogger = new LoggerConfiguration()
     .MinimumLevel.Information()
+    .MinimumLevel.Override("Microsoft.AspNetCore.Hosting.Diagnostics", Serilog.Events.LogEventLevel.Warning)
     .Enrich.FromLogContext()
     .WriteTo.Console(
         outputTemplate: "{Timestamp:HH:mm:ss} [{Level:u3}] {Message:lj} {Properties:j}{NewLine}{Exception}")
@@ -78,6 +79,7 @@ var serviceConfig = ServiceConfiguration.FromEnvironment();
 builder.Services.AddAllServices(serviceConfig);
 
 var app = builder.Build();
+app.Services.CheckUserKeyConfiguration(app.Logger);
 
 // 配置中间件管道
 app.UseErrorHandling()

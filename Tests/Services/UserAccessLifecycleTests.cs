@@ -1,0 +1,110 @@
+using EduApi.Data.Models;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using XAUAT.EduApi.Services;
+using XAUAT.EduApi.Tests.TestSupport;
+
+namespace XAUAT.EduApi.Tests.Services;
+
+/// <summary>快照写入、清理宽限与学籍集合变化。全部跑在真实 SQLite 上。</summary>
+public class UserAccessLifecycleTests
+{
+    private static readonly TimeSpan Month = TimeSpan.FromDays(30);
+    private static string Subject(params string[] ids) => UserAccessService.StudentSubject(ids);
+
+    private static async Task<List<UserAccessRecord>> Records(SqliteContextFactory factory)
+    {
+        await using var db = factory.CreateDbContext();
+        return await db.UserAccessRecords.AsNoTracking().ToListAsync();
+    }
+
+    [Fact]
+    public async Task Should_keep_one_snapshot_when_first_syncs_race()
+    {
+        using var factory = await SqliteContextFactory.CreateAsync();
+        var service = new UserAccessService(factory);
+        factory.BeforeNextSave = () => service.SaveSnapshot("a", "first", Month);
+
+        await service.SaveSnapshot("a", "second", Month);
+
+        Assert.Equal("second", Assert.Single(await Records(factory)).Payload);
+    }
+
+    [Fact]
+    public async Task Should_write_snapshot_again_when_row_is_deleted_during_sync()
+    {
+        using var factory = await SqliteContextFactory.CreateAsync();
+        var service = new UserAccessService(factory);
+        await service.SaveSnapshot("a", "old", Month);
+        factory.BeforeNextSave = async () =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.UserAccessRecords.ExecuteDeleteAsync();
+        };
+
+        await service.SaveSnapshot("a", "new", Month);
+
+        Assert.Equal("new", Assert.Single(await Records(factory)).Payload);
+    }
+
+    [Fact]
+    public async Task Should_keep_refreshed_snapshot_without_key_until_grace_period_ends()
+    {
+        using var factory = await SqliteContextFactory.CreateAsync();
+        var service = new UserAccessService(factory);
+        var cleanup = new UserAccessCleanupService(factory, NullLogger<UserAccessCleanupService>.Instance);
+        async Task Age()
+        {
+            await using var db = factory.CreateDbContext();
+            await db.UserAccessRecords.ExecuteUpdateAsync(u => u.SetProperty(k => k.CreatedAt, DateTime.UtcNow.AddMinutes(-16)));
+        }
+        await service.SaveSnapshot("a", "old", Month);
+        await Age();
+
+        await service.SaveSnapshot("a", "new", Month);
+        await cleanup.CleanAsync(CancellationToken.None);
+        Assert.Single(await Records(factory));
+
+        await Age();
+        await cleanup.CleanAsync(CancellationToken.None);
+        Assert.Empty(await Records(factory));
+    }
+
+    [Fact]
+    public async Task Should_move_keys_and_drop_old_snapshot_when_student_id_set_changes()
+    {
+        using var factory = await SqliteContextFactory.CreateAsync();
+        var service = new UserAccessService(factory);
+        var protector = new EphemeralDataProtectionProvider().CreateProtector("test");
+        var old = Subject("111");
+        var current = Subject("222", "111");
+        await service.SaveSnapshot(old, "old", Month);
+        var mcp = await service.CreateOnce(old, Guid.NewGuid().ToString("N"), "mcp", "pc", "courses:read", 90, protector);
+        var cal = await service.CreateOnce(old, Guid.NewGuid().ToString("N"), "cal", "phone", "calendar:read", 90, protector);
+        var session = await service.Issue(old, "session", "", "", TimeSpan.FromMinutes(10));
+
+        Assert.Equal(2, await service.AdoptOverlappingSubjects(current));
+
+        Assert.Equal(current, (await service.Validate(mcp.Token!, "mcp"))!.Subject);
+        Assert.Equal(cal.Token, await service.Reveal(current, cal.Record.Id, protector));
+        Assert.Null(await service.Validate(session.Token, "session"));
+        Assert.DoesNotContain(await Records(factory), k => k.Purpose == "snapshot");
+        Assert.Equal(0, await service.AdoptOverlappingSubjects(current));
+    }
+
+    [Theory]
+    [InlineData("xauat:undergraduate:1112")]
+    [InlineData("xauat:undergraduate:0111,222")]
+    [InlineData("xauat:test:111")]
+    public async Task Should_not_move_keys_when_ids_only_share_a_substring_or_namespace(string other)
+    {
+        using var factory = await SqliteContextFactory.CreateAsync();
+        var service = new UserAccessService(factory);
+        var key = await service.Issue(other, "mcp", "pc", "courses:read", TimeSpan.FromDays(1));
+
+        Assert.Equal(0, await service.AdoptOverlappingSubjects(Subject("111")));
+
+        Assert.Equal(other, (await service.Validate(key.Token, "mcp"))!.Subject);
+    }
+}

@@ -97,6 +97,10 @@ if [[ ! -f .env ]]; then
   PAYMENT_API_BASE_URL=http://xauat-paymentapi:8080   # 必需，缺失时启动即失败
   SQL=                                                # 留空 = SQLite；生产建议填 PostgreSQL
   REDIS=                                              # 留空 = 不启用 Redis
+  LUMINOUS_INTERNAL_TOKEN=                            # 至少 32 个字符，与 Luminous 同值；缺失时 MCP 用户密钥不可用
+
+用户密钥的密钥环目录 USER_KEYS_DATA_PROTECTION_PATH 已在 compose 里固定为 /app/user-keys，
+存放在命名卷 user-key-ring 中，请与数据库分开备份。
 
 完整说明见仓库根目录的 .env.example。注意 .env 不要提交进 git。
 ENV_HELP

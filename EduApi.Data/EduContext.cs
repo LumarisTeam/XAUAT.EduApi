@@ -9,6 +9,7 @@ namespace EduApi.Data;
 
 public class EduContext(DbContextOptions<EduContext> options) : DbContext(options)
 {
+    public DbSet<UserAccessRecord> UserAccessRecords { get; set; }
     public DbSet<ScoreResponse> Scores { get; set; }
     public DbSet<ElectricitySubscription> ElectricitySubscriptions { get; set; }
     public DbSet<ElectricityNotificationLog> ElectricityNotificationLogs { get; set; }
@@ -59,6 +60,7 @@ public class EduContext(DbContextOptions<EduContext> options) : DbContext(option
             entity.HasIndex(e => new { e.StudentId, e.ExamTime });
         });
 
+        modelBuilder.Entity<UserAccessRecord>().Property(k => k.ProtectedSecret).HasDefaultValue("");
         base.OnModelCreating(modelBuilder);
     }
 }

@@ -10,19 +10,34 @@ public partial class CookieCodeService(
     IHttpClientFactory httpClientFactory,
     ICacheService? cacheService = null) : ICookieCodeService
 {
-    public async Task<string> GetCode(string cookies)
+    public Task<string> GetCode(string cookies) => GetCachedCode(cookies, throwOnServerError: false);
+
+    public async Task<string> ResolveCode(string cookies, bool refresh)
+    {
+        var identity = HttpContextStudentExtensions.CreateCookieRateLimitIdentity(cookies);
+        if (refresh && identity is not null && cacheService is not null)
+        {
+            await cacheService.RemoveAsync(CacheKey(identity), CacheLevel.Local);
+        }
+
+        return await GetCachedCode(cookies, throwOnServerError: true);
+    }
+
+    private static string CacheKey(string identity) => $"eduapi:student-id:{identity}";
+
+    private async Task<string> GetCachedCode(string cookies, bool throwOnServerError)
     {
         var identity = HttpContextStudentExtensions.CreateCookieRateLimitIdentity(cookies);
         if (identity is null || cacheService is null)
         {
-            return await FetchCode(cookies);
+            return await FetchCode(cookies, throwOnServerError);
         }
 
         var code = await cacheService.GetOrCreateAsync<string?>(
-            $"eduapi:student-id:{identity}",
+            CacheKey(identity),
             async () =>
             {
-                var result = await FetchCode(cookies);
+                var result = await FetchCode(cookies, throwOnServerError);
                 return string.IsNullOrWhiteSpace(result) || result.StartsWith('/') ? null : result;
             },
             TimeSpan.FromMinutes(20),
@@ -30,7 +45,7 @@ public partial class CookieCodeService(
         return code ?? "";
     }
 
-    private async Task<string> FetchCode(string cookies)
+    private async Task<string> FetchCode(string cookies, bool throwOnServerError)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://swjw.xauat.edu.cn/student/for-std/precaution");
         request.Headers.Add("Cookie", cookies);
@@ -38,6 +53,10 @@ public partial class CookieCodeService(
         using var httpClient = httpClientFactory.CreateClient("DefaultClient");
         using var response = await httpClient.SendAsync(request);
         response.ThrowIfRateLimited();
+        if (throwOnServerError && (int)response.StatusCode >= 500)
+        {
+            throw new HttpRequestException("教务系统暂时不可用", null, response.StatusCode);
+        }
 
         if (!response.IsSuccessStatusCode)
         {

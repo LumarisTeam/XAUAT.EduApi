@@ -49,6 +49,16 @@ public class ServiceConfiguration
     public string? UnifiedAuthAllowedHosts { get; set; }
 
     /// <summary>
+    /// 用户密钥专用的 Data Protection 密钥环目录。留空则与应用共用密钥环。
+    /// </summary>
+    public string? UserKeysDataProtectionPath { get; set; }
+
+    /// <summary>
+    /// 与 Luminous 共用的服务凭据，至少 32 个字符。缺失时 <c>/v1/internal/*</c> 拒绝所有请求。
+    /// </summary>
+    public string? LuminousInternalToken { get; set; }
+
+    /// <summary>
     /// 从环境变量中创建ServiceConfiguration实例
     /// </summary>
     /// <returns>ServiceConfiguration实例</returns>
@@ -63,7 +73,9 @@ public class ServiceConfiguration
             TestAccount = EnvironmentVariableHelper.BuildTestAccountOptions(),
             PaymentApiBaseUrl = EnvironmentVariableHelper.GetString("PAYMENT_API_BASE_URL", "PaymentApi__BaseUrl"),
             UnifiedAuthAllowedHosts = EnvironmentVariableHelper.GetString(
-                "UNIFIED_AUTH_ALLOWED_HOSTS", "UnifiedAuth__AllowedHosts")
+                "UNIFIED_AUTH_ALLOWED_HOSTS", "UnifiedAuth__AllowedHosts"),
+            UserKeysDataProtectionPath = EnvironmentVariableHelper.GetString("USER_KEYS_DATA_PROTECTION_PATH"),
+            LuminousInternalToken = EnvironmentVariableHelper.GetString("LUMINOUS_INTERNAL_TOKEN")
         };
     }
 }
