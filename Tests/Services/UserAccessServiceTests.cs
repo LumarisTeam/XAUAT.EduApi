@@ -130,48 +130,51 @@ public class UserAccessServiceTests
         var (service, factory) = Create();
         var protector = new EphemeralDataProtectionProvider().CreateProtector("test");
         var first = await service.CreateOnce("a", Guid.NewGuid().ToString("N"), "pc", "", "courses:read", 90, protector);
-        await service.Issue("a", "session", "", "", TimeSpan.FromMinutes(10));
         await using var db = await factory.CreateDbContextAsync();
         (await db.UserAccessRecords.FindAsync(first.Record.Id))!.CreatedAt = DateTime.UtcNow.AddDays(-1);
         await db.SaveChangesAsync();
-        Assert.Equal(first.Token, await service.Reveal("a", first.Record.Id, protector));
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => service.Reveal("b", first.Record.Id, protector));
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => service.Reveal("a", "missing", protector));
         var session = await service.Issue("a", "session", "", "", TimeSpan.FromMinutes(10));
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => service.Reveal("a", session.Record.Id, protector));
+        Assert.Equal(first.Token, await service.RevealForSession(session.Token, first.Record.Id, protector));
+        var other = await service.Issue("b", "session", "", "", TimeSpan.FromMinutes(10));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => service.RevealForSession(other.Token, first.Record.Id, protector));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => service.RevealForSession(session.Token, "missing", protector));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => service.RevealForSession(session.Token, session.Record.Id, protector));
     }
     [Fact]
     public async Task Should_allow_viewing_revoked_key_without_restoring_access()
     {
         var (service, factory) = Create();
+        var session = await service.Issue("a", "session", "", "", TimeSpan.FromMinutes(10));
         var protector = new EphemeralDataProtectionProvider().CreateProtector("test");
         var first = await service.CreateOnce("a", Guid.NewGuid().ToString("N"), "phone", "", "calendar:read", 365, protector);
         await using var db = await factory.CreateDbContextAsync();
         (await db.UserAccessRecords.FindAsync(first.Record.Id))!.RevokedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        Assert.Equal(first.Token, await service.Reveal("a", first.Record.Id, protector));
+        Assert.Equal(first.Token, await service.RevealForSession(session.Token, first.Record.Id, protector));
         Assert.Null(await service.Validate(first.Token!, "key"));
     }
     [Fact]
     public async Task Should_report_unrecoverable_legacy_key_and_fail_closed_on_wrong_keyring_or_corruption()
     {
         var (service, factory) = Create();
+        var session = await service.Issue("a", "session", "", "", TimeSpan.FromMinutes(10));
         var protector = new EphemeralDataProtectionProvider().CreateProtector("test");
         var legacy = await service.Issue("a", "key", "old", "courses:read", TimeSpan.FromDays(1));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.Reveal("a", legacy.Record.Id, protector));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RevealForSession(session.Token, legacy.Record.Id, protector));
         var first = await service.CreateOnce("a", Guid.NewGuid().ToString("N"), "pc", "", "courses:read", 90, protector);
         var wrongProtector = new EphemeralDataProtectionProvider().CreateProtector("test");
-        await Assert.ThrowsAsync<System.Security.Cryptography.CryptographicException>(() => service.Reveal("a", first.Record.Id, wrongProtector));
+        await Assert.ThrowsAsync<System.Security.Cryptography.CryptographicException>(() => service.RevealForSession(session.Token, first.Record.Id, wrongProtector));
         await using var db = await factory.CreateDbContextAsync();
         (await db.UserAccessRecords.FindAsync(first.Record.Id))!.Digest = UserAccessService.Digest("wrong");
         await db.SaveChangesAsync();
-        await Assert.ThrowsAsync<System.Security.Cryptography.CryptographicException>(() => service.Reveal("a", first.Record.Id, protector));
+        await Assert.ThrowsAsync<System.Security.Cryptography.CryptographicException>(() => service.RevealForSession(session.Token, first.Record.Id, protector));
     }
 
     [Fact]
     public async Task Should_restore_exact_legacy_device_copy_without_rotating_or_reactivating_key()
     {
         var (service, factory) = Create();
+        var session = await service.Issue("a", "session", "", "", TimeSpan.FromMinutes(10));
         var protector = new EphemeralDataProtectionProvider().CreateProtector("test");
         var old = await service.Issue("a", "key", "old", "courses:read", TimeSpan.FromDays(1));
         await Assert.ThrowsAsync<KeyNotFoundException>(() => service.RestoreLegacySecret("b", old.Record.Id, old.Token, protector));
@@ -180,27 +183,28 @@ public class UserAccessServiceTests
         (await db.UserAccessRecords.FindAsync(old.Record.Id))!.RevokedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
         await service.RestoreLegacySecret("a", old.Record.Id, old.Token, protector);
-        Assert.Equal(old.Token, await service.Reveal("a", old.Record.Id, protector));
+        Assert.Equal(old.Token, await service.RevealForSession(session.Token, old.Record.Id, protector));
         Assert.Null(await service.Validate(old.Token, "key"));
-        Assert.Single(await db.UserAccessRecords.ToListAsync());
+        Assert.Single(await db.UserAccessRecords.Where(k => k.Kind == "key").ToListAsync());
     }
 
     [Fact]
     public async Task Should_read_preserved_legacy_ciphertext_and_keep_expired_key_invalid()
     {
         var (service, factory) = Create();
+        var session = await service.Issue("a", "session", "", "", TimeSpan.FromMinutes(10));
         var protector = new EphemeralDataProtectionProvider().CreateProtector("test");
         var old = await service.Issue("a", "key", "old", "calendar:read", TimeSpan.FromDays(-1));
         await using var db = await factory.CreateDbContextAsync();
         var record = (await db.UserAccessRecords.FindAsync(old.Record.Id))!;
         record.Payload = System.Text.Json.JsonSerializer.Serialize(new UserAccessService.Replay("legacy", protector.Protect(old.Token)));
         await db.SaveChangesAsync();
-        Assert.Equal(old.Token, await service.Reveal("a", old.Record.Id, protector));
+        Assert.Equal(old.Token, await service.RevealForSession(session.Token, old.Record.Id, protector));
         Assert.Null(await service.Validate(old.Token, "key"));
         // The new column can retain the same ciphertext independently of replay cleanup.
         record.ProtectedSecret = protector.Protect(old.Token);
         record.Payload = System.Text.Json.JsonSerializer.Serialize(new UserAccessService.Replay("legacy", ""));
         await db.SaveChangesAsync();
-        Assert.Equal(old.Token, await service.Reveal("a", old.Record.Id, protector));
+        Assert.Equal(old.Token, await service.RevealForSession(session.Token, old.Record.Id, protector));
     }
 }

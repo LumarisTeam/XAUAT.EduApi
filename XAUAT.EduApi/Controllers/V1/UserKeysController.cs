@@ -2,11 +2,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
-using EduApi.Data;
 using EduApi.Data.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.EntityFrameworkCore;
 using XAUAT.EduApi.Exceptions;
 using XAUAT.EduApi.Extensions;
 using XAUAT.EduApi.Interfaces;
@@ -14,7 +12,7 @@ using XAUAT.EduApi.Services;
 namespace XAUAT.EduApi.Controllers.V1;
 
 [ApiController, Route("v1"), EnableRateLimiting(UserKeyExtensions.ManagementPolicy)]
-public class UserKeysController(UserAccessService keys, IDbContextFactory<EduContext> factory,
+public class UserKeysController(UserAccessService keys,
     [FromKeyedServices(UserKeyProtectionProvider.ServiceKey)] IDataProtectionProvider protection, ICookieCodeService identity, ITestAccountResolver testAccounts,
     UserDataSyncService data, ILogger<UserKeysController> logger) : ControllerBase
 {
@@ -36,8 +34,39 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
     // SQLite returns UTC values without a kind, which would serialize without an offset.
     static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
     static DateTime? Utc(DateTime? value) => value is { } time ? Utc(time) : null;
-    object Metadata(UserAccessRecord k) => new { k.Id, k.Name, k.Purpose, scopes = k.Scopes.Split(' '), CreatedAt = Utc(k.CreatedAt), ExpiresAt = Utc(k.ExpiresAt), RevokedAt = Utc(k.RevokedAt), LastUsedAt = Utc(k.LastUsedAt) };
-    public record SessionRequest(string? Cookie);
+    static object Metadata(UserAccessRecord k) => Metadata(new UserAccessService.Description(
+        k.Id, k.Subject, k.Kind, k.Name, k.Purpose, k.Scopes, k.CreatedAt, k.ExpiresAt, k.RevokedAt, k.LastUsedAt));
+    static object Metadata(UserAccessService.Description k) => new
+    {
+        k.Id, k.Name, k.Purpose, scopes = k.Scopes.Split(' '),
+        CreatedAt = Utc(k.CreatedAt), ExpiresAt = Utc(k.ExpiresAt), RevokedAt = Utc(k.RevokedAt), LastUsedAt = Utc(k.LastUsedAt)
+    };
+
+    /// <summary>有效密钥需要的每项数据及其快照时间，没有可用快照的也列出。</summary>
+    static object SnapshotStatus(IReadOnlyCollection<UserAccessService.Description> records)
+    {
+        var now = DateTime.UtcNow;
+        var usable = records.Where(k => k.Kind == "snapshot" && k.ExpiresAt > now).ToDictionary(k => k.Scopes);
+        var active = records.Where(k => k.Kind == "key" && k.RevokedAt == null && k.ExpiresAt > now).SelectMany(k => k.Scopes.Split(' '));
+        return new
+        {
+            scopes = UserDataScopes.Snapshots(active).Select(scope =>
+            {
+                var snapshot = usable.GetValueOrDefault(scope);
+                return new { scope, syncedAt = Utc(snapshot?.CreatedAt), expiresAt = Utc(snapshot?.ExpiresAt) };
+            })
+        };
+    }
+    static object Catalog() => UserDataScopes.All.Select(s => new { s.Scope, s.Name, s.Sensitive, s.Exclusive, s.Requires });
+    static object Overview(IReadOnlyCollection<UserAccessService.Description> records) => new
+    {
+        keys = records.Where(k => k.Kind == "key").Select(Metadata),
+        sync = SnapshotStatus(records),
+        scopes = Catalog()
+    };
+
+    /// <param name="Overview">是否同时返回密钥列表、快照状态和权限目录，省去客户端随后的三个请求。</param>
+    public record SessionRequest(string? Cookie, bool Overview = false);
     /// <param name="Scopes">即将创建的密钥需要的权限，与已授权的合并。</param>
     /// <param name="Only">只更新已授权数据中的这几项，用于客户端刚刷新过部分数据时。</param>
     public record SyncRequest(string? Cookie, string[]? Scopes = null, string[]? Only = null);
@@ -75,20 +104,24 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
         try { account = await Identify(input.Cookie); }
         catch (Exception ex) when (IsUpstreamFailure(ex)) { return UpstreamUnavailable(ex); }
         if (account == null) return SchoolSessionExpired();
-        var moved = await keys.AdoptOverlappingSubjects(account.Subject);
+        var (moved, records) = await keys.OpenAccount(account.Subject, input.Overview);
         if (moved > 0) logger.LogInformation("账号的学籍集合已变化，{Count} 个用户密钥转到新的主体", moved);
         var issued = await keys.Issue(account.Subject, "session", "", "", TimeSpan.FromMinutes(10));
-        return Ok(new { token = issued.Token, subject = account.Subject, expiresAt = issued.Record.ExpiresAt });
+        if (!input.Overview) return Ok(new { token = issued.Token, subject = account.Subject, expiresAt = issued.Record.ExpiresAt });
+        return Ok(new
+        {
+            token = issued.Token, subject = account.Subject, expiresAt = issued.Record.ExpiresAt,
+            overview = Overview(records)
+        });
     }
+    /// <param name="overview">同时返回快照状态及权限目录。默认仍只返回密钥列表。</param>
     [HttpGet("me/keys")]
-    public async Task<IActionResult> List()
+    public async Task<IActionResult> List([FromQuery] bool overview = false)
     {
         Response.Headers.CacheControl = "no-store";
-        var session = await keys.Validate(Bearer, "session");
-        if (session == null) return ManagementSessionExpired();
-        await using var db = await factory.CreateDbContextAsync();
-        var records = await db.UserAccessRecords.Where(k => k.Subject == session.Subject && k.Kind == "key").OrderByDescending(k => k.CreatedAt).ToListAsync();
-        return Ok(records.Select(Metadata));
+        var records = await keys.DescribeForSession(Bearer, snapshots: overview);
+        if (records == null) return ManagementSessionExpired();
+        return Ok(overview ? Overview(records) : records.Select(Metadata));
     }
     /// <summary>本校可以授予的权限，供客户端列出勾选项。</summary>
     [HttpGet("me/keys/scopes")]
@@ -96,7 +129,7 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
     {
         Response.Headers.CacheControl = "no-store";
         if (await keys.Validate(Bearer, "session") == null) return ManagementSessionExpired();
-        return Ok(UserDataScopes.All.Select(s => new { s.Scope, s.Name, s.Sensitive, s.Exclusive, s.Requires }));
+        return Ok(Catalog());
     }
     [HttpPatch("me/keys/{id}")]
     public async Task<IActionResult> Update(string id, UpdateRequest input)
@@ -124,11 +157,10 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
     {
         Response.Headers.CacheControl = "no-store";
         Response.Headers.Pragma = "no-cache";
-        var session = await keys.Validate(Bearer, "session");
-        if (session == null) return ManagementSessionExpired();
         try
         {
-            var token = await keys.Reveal(session.Subject, id, protection.CreateProtector("user-key-creation-replay-v1"));
+            var token = await keys.RevealForSession(Bearer, id, protection.CreateProtector("user-key-creation-replay-v1"));
+            if (token == null) return ManagementSessionExpired();
             logger.LogInformation("用户查看密钥 {KeyId}", id);
             return Ok(new { token });
         }
@@ -183,24 +215,14 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
     {
         var session = await keys.Validate(Bearer, "session");
         if (session == null) return ManagementSessionExpired();
-        await using var db = await factory.CreateDbContextAsync();
-        var key = await db.UserAccessRecords.SingleOrDefaultAsync(k => k.Id == id && k.Subject == session.Subject && k.Kind == "key");
-        if (key == null) return NotFound();
-        key.RevokedAt ??= DateTime.UtcNow;
-        await db.SaveChangesAsync();
-        await keys.DropUnusedSnapshots(session.Subject);
-        return NoContent();
+        return await keys.Revoke(session.Subject, id) ? NoContent() : NotFound();
     }
     [HttpDelete("me/keys")]
     public async Task<IActionResult> RevokeAll()
     {
         var session = await keys.Validate(Bearer, "session");
         if (session == null) return ManagementSessionExpired();
-        await using var db = await factory.CreateDbContextAsync();
-        var records = await db.UserAccessRecords.Where(k => k.Subject == session.Subject && k.Kind == "key").ToListAsync();
-        foreach (var key in records) key.RevokedAt ??= DateTime.UtcNow;
-        await db.SaveChangesAsync();
-        await keys.DropUnusedSnapshots(session.Subject);
+        await keys.Revoke(session.Subject);
         return NoContent();
     }
     /// <summary>
@@ -237,21 +259,8 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
     public async Task<IActionResult> SyncStatus()
     {
         Response.Headers.CacheControl = "no-store";
-        var session = await keys.Validate(Bearer, "session");
-        if (session == null) return ManagementSessionExpired();
-        await using var db = await factory.CreateDbContextAsync();
-        var now = DateTime.UtcNow;
-        var expiry = await db.UserAccessRecords.Where(k => k.Subject == session.Subject && k.Kind == "snapshot" && k.ExpiresAt > now)
-            .Select(k => new { k.Scopes, k.CreatedAt, k.ExpiresAt }).ToDictionaryAsync(k => k.Scopes);
-        // Lists what the active keys need, so that a missing snapshot is visible too.
-        return Ok(new
-        {
-            scopes = UserDataScopes.Snapshots(await keys.ActiveScopes(session.Subject)).Select(scope =>
-            {
-                var snapshot = expiry.GetValueOrDefault(scope);
-                return new { scope, syncedAt = Utc(snapshot?.CreatedAt), expiresAt = Utc(snapshot?.ExpiresAt) };
-            })
-        });
+        var records = await keys.DescribeForSession(Bearer, snapshots: true);
+        return records == null ? ManagementSessionExpired() : Ok(SnapshotStatus(records));
     }
     [HttpGet("calendar/feed.ics"), EnableRateLimiting(UserKeyExtensions.FeedPolicy)]
     public async Task<IActionResult> Feed(string token)

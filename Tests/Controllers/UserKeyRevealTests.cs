@@ -30,7 +30,7 @@ public class UserKeyRevealTests
         {
             var context = new DefaultHttpContext();
             context.Request.Headers.Authorization = "Bearer " + token;
-            return new UserKeysController(keys, factory.Object, protection, Mock.Of<ICookieCodeService>(), Mock.Of<ITestAccountResolver>(), null!, NullLogger<UserKeysController>.Instance)
+            return new UserKeysController(keys, protection, Mock.Of<ICookieCodeService>(), Mock.Of<ITestAccountResolver>(), null!, NullLogger<UserKeysController>.Instance)
             { ControllerContext = new ControllerContext { HttpContext = context } };
         }
         var controller = Controller(ownerSession.Token);

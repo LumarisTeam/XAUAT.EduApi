@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Data.Common;
 using EduApi.Data;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -19,6 +21,9 @@ internal sealed class SqliteContextFactory : IDbContextFactory<EduContext>, IDis
     /// <summary>设置后，下一次 SaveChanges 之前执行一次，用来制造并发写入。</summary>
     public Func<Task>? BeforeNextSave { get; set; }
 
+    /// <summary>执行过的 SQL。生产数据库的每次往返都不便宜，用它守住接口的访问次数。</summary>
+    public ConcurrentQueue<string> Commands { get; } = new();
+
     public static async Task<SqliteContextFactory> CreateAsync()
     {
         var factory = new SqliteContextFactory();
@@ -30,13 +35,30 @@ internal sealed class SqliteContextFactory : IDbContextFactory<EduContext>, IDis
     public EduContext CreateDbContext() => new(new DbContextOptionsBuilder<EduContext>()
         .UseSqlite($"Data Source={Folder("test.db")}")
         .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning))
-        .AddInterceptors(new SaveHook(this))
+        .AddInterceptors(new SaveHook(this), new CommandLog(this))
         .Options);
 
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();
         Directory.Delete(_directory, recursive: true);
+    }
+
+    private sealed class CommandLog(SqliteContextFactory owner) : DbCommandInterceptor
+    {
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            owner.Commands.Enqueue(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            owner.Commands.Enqueue(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
     }
 
     private sealed class SaveHook(SqliteContextFactory owner) : SaveChangesInterceptor

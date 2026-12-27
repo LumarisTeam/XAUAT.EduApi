@@ -25,28 +25,78 @@ public class UserAccessLifecycleTests
     {
         using var factory = await SqliteContextFactory.CreateAsync();
         var service = new UserAccessService(factory, new ServiceConfiguration());
-        factory.BeforeNextSave = () => service.SaveSnapshot("a", "courses:read", "first", Month);
-
-        await service.SaveSnapshot("a", "courses:read", "second", Month);
-
-        Assert.Equal("second", Assert.Single(await Records(factory)).Payload);
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task Write(string payload)
+        {
+            await start.Task;
+            await service.SaveSnapshot("a", "courses:read", payload, Month);
+        }
+        var writes = Task.WhenAll(Write("first"), Write("second"));
+        start.SetResult();
+        await writes;
+        Assert.Contains(Assert.Single(await Records(factory)).Payload, new[] { "first", "second" });
     }
 
     [Fact]
-    public async Task Should_write_snapshot_again_when_row_is_deleted_during_sync()
+    public async Task Should_replace_snapshot_in_place_and_write_it_again_after_deletion()
     {
         using var factory = await SqliteContextFactory.CreateAsync();
         var service = new UserAccessService(factory, new ServiceConfiguration());
         await service.SaveSnapshot("a", "courses:read", "old", Month);
-        factory.BeforeNextSave = async () =>
-        {
-            await using var db = factory.CreateDbContext();
-            await db.UserAccessRecords.ExecuteDeleteAsync();
-        };
+        factory.Commands.Clear();
 
         await service.SaveSnapshot("a", "courses:read", "new", Month);
 
+        Assert.Contains("ON CONFLICT", Assert.Single(factory.Commands));
         Assert.Equal("new", Assert.Single(await Records(factory)).Payload);
+
+        await using (var db = factory.CreateDbContext()) await db.UserAccessRecords.ExecuteDeleteAsync();
+        await service.SaveSnapshot("a", "courses:read", "again", Month);
+        Assert.Equal("again", Assert.Single(await Records(factory)).Payload);
+    }
+
+    [Fact]
+    public async Task Should_recover_the_same_key_when_two_creations_pass_the_snapshot_check()
+    {
+        using var factory = await SqliteContextFactory.CreateAsync();
+        var service = new UserAccessService(factory, new ServiceConfiguration());
+        var protector = new EphemeralDataProtectionProvider().CreateProtector("test");
+        var operation = Guid.NewGuid().ToString("N");
+        await service.SaveSnapshot("a", "courses:read", "data", Month);
+        Task<UserAccessService.Creation> Create() =>
+            service.CreateOnce("a", operation, "pc", "", "courses:read", 90, protector, requireSnapshot: true);
+        UserAccessService.Creation? winner = null;
+        factory.BeforeNextSave = async () => winner = await Create();
+        var replay = await Create();
+        Assert.NotNull(winner);
+        Assert.False(winner.Replayed);
+        Assert.True(replay.Replayed);
+        Assert.Equal(winner.Token, replay.Token);
+        Assert.Single(await Records(factory), k => k.Kind == "key");
+    }
+
+    [Fact]
+    public async Task Should_record_last_use_of_keys_at_most_once_a_minute_and_never_for_sessions()
+    {
+        using var factory = await SqliteContextFactory.CreateAsync();
+        var service = new UserAccessService(factory, new ServiceConfiguration());
+        var key = await service.Issue("a", "key", "pc", "courses:read", TimeSpan.FromDays(1));
+        var session = await service.Issue("a", "session", "", "", TimeSpan.FromMinutes(10));
+        async Task<DateTime?> LastUse(string id) => (await Records(factory)).Single(k => k.Id == id).LastUsedAt;
+
+        Assert.NotNull(await service.Validate(session.Token, "session"));
+        Assert.Null(await LastUse(session.Record.Id));
+
+        await service.Validate(key.Token, "key");
+        var first = await LastUse(key.Record.Id);
+        Assert.NotNull(first);
+        await service.Validate(key.Token, "key");
+        Assert.Equal(first, await LastUse(key.Record.Id));
+
+        await using (var db = factory.CreateDbContext())
+            await db.UserAccessRecords.ExecuteUpdateAsync(u => u.SetProperty(k => k.LastUsedAt, DateTime.UtcNow.AddMinutes(-2)));
+        await service.Validate(key.Token, "key");
+        Assert.InRange((await LastUse(key.Record.Id))!.Value, DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow);
     }
 
     [Fact]
@@ -85,13 +135,17 @@ public class UserAccessLifecycleTests
         var cal = await service.CreateOnce(old, Guid.NewGuid().ToString("N"), "phone", "", "calendar:read", 90, protector);
         var session = await service.Issue(old, "session", "", "", TimeSpan.FromMinutes(10));
 
-        Assert.Equal(2, await service.AdoptOverlappingSubjects(current));
+        var (moved, records) = await service.OpenAccount(current);
+        Assert.Equal(2, moved);
+        Assert.Equal([cal.Record.Id, mcp.Record.Id], records.Select(k => k.Id));
+        Assert.All(records, k => Assert.Equal(current, k.Subject));
 
         Assert.Equal(current, (await service.Validate(mcp.Token!, "key"))!.Subject);
-        Assert.Equal(cal.Token, await service.Reveal(current, cal.Record.Id, protector));
+        var renewed = await service.Issue(current, "session", "", "", TimeSpan.FromMinutes(10));
+        Assert.Equal(cal.Token, await service.RevealForSession(renewed.Token, cal.Record.Id, protector));
         Assert.Null(await service.Validate(session.Token, "session"));
         Assert.DoesNotContain(await Records(factory), k => k.Kind == "snapshot");
-        Assert.Equal(0, await service.AdoptOverlappingSubjects(current));
+        Assert.Equal(0, (await service.OpenAccount(current)).Moved);
     }
 
     [Theory]
@@ -104,7 +158,9 @@ public class UserAccessLifecycleTests
         var service = new UserAccessService(factory, new ServiceConfiguration());
         var key = await service.Issue(other, "key", "pc", "courses:read", TimeSpan.FromDays(1));
 
-        Assert.Equal(0, await service.AdoptOverlappingSubjects(Subject("111")));
+        var (moved, records) = await service.OpenAccount(Subject("111"));
+        Assert.Equal(0, moved);
+        Assert.Empty(records);
 
         Assert.Equal(other, (await service.Validate(key.Token, "key"))!.Subject);
     }

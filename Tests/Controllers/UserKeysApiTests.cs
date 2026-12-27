@@ -276,6 +276,105 @@ public sealed class UserKeysApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Should_return_overview_with_session_only_when_requested()
+    {
+        var session = await OpenSession("c", "111222");
+        await Sync(session, "c", "courses:read", "exams:read");
+        var older = await CreateKey(session, "courses:read", "exams:read", "scores:read");
+        var newer = await CreateKey(session, "courses:read");
+        var other = await OpenSession("d", "999");
+        await Sync(other, "d", "courses:read");
+        await CreateKey(other, "courses:read");
+
+        var plain = await Send(HttpMethod.Post, "/v1/me/keys/session", new { cookie = "c" });
+        Assert.False(plain.Body.TryGetProperty("overview", out _));
+
+        var opened = await Send(HttpMethod.Post, "/v1/me/keys/session", new { cookie = "c", overview = true });
+        Assert.Equal("no-store", opened.Response.Headers.CacheControl!.ToString());
+        var overview = opened.Body.GetProperty("overview");
+        Assert.Equal([newer.Id, older.Id], overview.GetProperty("keys").EnumerateArray().Select(k => k.GetProperty("id").GetString()));
+        Assert.DoesNotContain(newer.Token, opened.Body.GetRawText());
+        Assert.DoesNotContain("protectedSecret", opened.Body.GetRawText(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("digest", opened.Body.GetRawText(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("payload", opened.Body.GetRawText(), StringComparison.OrdinalIgnoreCase);
+        // 与单独的接口完全一致，客户端可以任选其一。
+        async Task<string> Get(string path) => (await Send(HttpMethod.Get, path, bearer: session)).Body.GetRawText();
+        Assert.Equal(await Get("/v1/me/keys"), overview.GetProperty("keys").GetRawText());
+        Assert.Equal(await Get("/v1/me/sync"), overview.GetProperty("sync").GetRawText());
+        Assert.Equal(await Get("/v1/me/keys/scopes"), overview.GetProperty("scopes").GetRawText());
+        Assert.Equal(await Get("/v1/me/keys?overview=true"), overview.GetRawText());
+        Assert.Equal(JsonValueKind.Null, overview.GetProperty("sync").GetProperty("scopes")[2].GetProperty("syncedAt").ValueKind);
+    }
+
+    [Fact]
+    public async Task Should_require_a_valid_management_session_for_joined_reads()
+    {
+        var session = await OpenSession("c", "111222");
+        await Sync(session, "c", "courses:read");
+        var key = await CreateKey(session, "courses:read");
+        async Task CheckRejected(string bearer)
+        {
+            foreach (var path in new[] { "/v1/me/keys", "/v1/me/keys?overview=true", "/v1/me/sync" })
+                AssertError(HttpStatusCode.Unauthorized, "management_session_expired", await Send(HttpMethod.Get, path, bearer: bearer));
+            AssertError(HttpStatusCode.Unauthorized, "management_session_expired",
+                await Send(HttpMethod.Post, $"/v1/me/keys/{key.Id}/reveal", bearer: bearer));
+        }
+
+        await CheckRejected(session + "invalid");
+        await using var db = _factory.CreateDbContext();
+        await db.UserAccessRecords.Where(k => k.Kind == "session").ExecuteUpdateAsync(u => u.SetProperty(k => k.RevokedAt, DateTime.UtcNow));
+        await CheckRejected(session);
+    }
+
+    [Fact]
+    public async Task Should_keep_database_access_per_request_low()
+    {
+        var session = await OpenSession("c", "111222,333444");
+        async Task Expect(int commands, HttpMethod method, string path, object? body = null)
+        {
+            _factory.Commands.Clear();
+            var status = (await Send(method, path, body, session)).Status;
+            Assert.True((int)status < 300, $"{method} {path}: {status}");
+            Assert.True(commands == _factory.Commands.Count, $"{method} {path}: {string.Join("\n", _factory.Commands)}");
+        }
+
+        await Expect(4, HttpMethod.Post, "/v1/me/sync", new { cookie = "c", scopes = new[] { "courses:read", "exams:read" } });
+        await Expect(3, HttpMethod.Post, "/v1/me/keys", NewKey("courses:read", "exams:read"));
+        var key = await CreateKey(session, "courses:read", "exams:read");
+        await Expect(2, HttpMethod.Post, "/v1/me/keys/session", new { cookie = "c", overview = true });
+        Assert.DoesNotContain(_factory.Commands, sql => sql.StartsWith("SELECT") && sql.Contains("Payload"));
+        await Expect(1, HttpMethod.Get, "/v1/me/keys");
+        await Expect(1, HttpMethod.Get, "/v1/me/keys?overview=true");
+        await Expect(1, HttpMethod.Get, "/v1/me/sync");
+        await Expect(1, HttpMethod.Get, "/v1/me/keys/scopes");
+        await Expect(1, HttpMethod.Post, $"/v1/me/keys/{key.Id}/reveal");
+        await Expect(4, HttpMethod.Post, "/v1/me/sync", new { cookie = "c" });
+        await Expect(3, HttpMethod.Patch, $"/v1/me/keys/{key.Id}", new { name = "笔记本" });
+        await Expect(3, HttpMethod.Delete, $"/v1/me/keys/{key.Id}");
+    }
+
+    [Fact]
+    public async Task Should_revoke_only_own_keys_and_keep_first_revocation_time()
+    {
+        var session = await OpenSession("c", "111222");
+        await Sync(session, "c", "courses:read");
+        var key = await CreateKey(session, "courses:read");
+        var other = await OpenSession("d", "999");
+        async Task<string?> RevokedAt() => (await Send(HttpMethod.Get, "/v1/me/keys", bearer: session)).Body[0].GetProperty("revokedAt").GetString();
+
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(HttpMethod.Delete, "/v1/me/keys/" + key.Id, bearer: other)).Status);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(HttpMethod.Delete, "/v1/me/keys", bearer: other)).Status);
+        Assert.Null(await RevokedAt());
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(HttpMethod.Delete, "/v1/me/keys/" + key.Id, bearer: session)).Status);
+        var first = await RevokedAt();
+        Assert.NotNull(first);
+        await using (var db = _factory.CreateDbContext())
+            Assert.False(await db.UserAccessRecords.AnyAsync(k => k.Kind == "snapshot"));
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(HttpMethod.Delete, "/v1/me/keys", bearer: session)).Status);
+        Assert.Equal(first, await RevokedAt());
+    }
+
+    [Fact]
     public async Task Should_describe_grantable_scopes()
     {
         var session = await OpenSession("c", "111222");
