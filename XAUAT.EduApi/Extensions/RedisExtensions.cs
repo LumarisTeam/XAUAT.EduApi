@@ -297,6 +297,12 @@ public static class CacheKeys
     /// <summary>
     /// 生成培养方案缓存键
     /// </summary>
+    /// <summary>账号下的培养方案列表，键为已由教务会话核实的全部学籍 ID。</summary>
+    public static string CompletionPlans(IEnumerable<string> studentIds) => $"edu:completion:plans:{string.Join(',', studentIds.Order(StringComparer.Ordinal))}";
+
+    /// <summary>单个学籍的培养方案完成情况。</summary>
+    public static string Completion(string studentId) => $"edu:completion:{studentId}";
+
     public static string TrainProgram(string id)
         => $"{Prefix}:train_program:{SafeEncode(id)}";
 

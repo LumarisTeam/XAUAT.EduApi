@@ -54,8 +54,8 @@ public class ServiceConfiguration
     public string? UserKeysDataProtectionPath { get; set; }
 
     /// <summary>
-    /// 本服务所属学校在 Luminous 学校表中的代码，写入 MCP 用户密钥，Luminous 据此找到签发密钥的学校。
-    /// 签发过密钥后不要修改，否则已有的 MCP 密钥全部失效。
+    /// 本服务所属学校在 Luminous 学校表中的代码，写入用户密钥，Luminous 据此找到签发密钥的学校。
+    /// 签发过密钥后不要修改，否则已有的密钥全部失效。
     /// </summary>
     public string SchoolCode { get; set; } = "XAUAT";
 

@@ -16,9 +16,8 @@ namespace XAUAT.EduApi.Controllers.V1;
 [ApiController, Route("v1"), EnableRateLimiting(UserKeyExtensions.ManagementPolicy)]
 public class UserKeysController(UserAccessService keys, IDbContextFactory<EduContext> factory,
     [FromKeyedServices(UserKeyProtectionProvider.ServiceKey)] IDataProtectionProvider protection, ICookieCodeService identity, ITestAccountResolver testAccounts,
-    ICourseService courses, IExamService exams, CalendarService calendar, ILogger<UserKeysController> logger) : ControllerBase
+    UserDataSyncService data, ILogger<UserKeysController> logger) : ControllerBase
 {
-    static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     string Bearer => Request.GetBearerToken();
     IActionResult ManagementSessionExpired() => Unauthorized(new { error = "management_session_expired" });
     IActionResult SchoolSessionExpired() => Unauthorized(new { error = "school_session_expired" });
@@ -39,9 +38,16 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
     static DateTime? Utc(DateTime? value) => value is { } time ? Utc(time) : null;
     object Metadata(UserAccessRecord k) => new { k.Id, k.Name, k.Purpose, scopes = k.Scopes.Split(' '), CreatedAt = Utc(k.CreatedAt), ExpiresAt = Utc(k.ExpiresAt), RevokedAt = Utc(k.RevokedAt), LastUsedAt = Utc(k.LastUsedAt) };
     public record SessionRequest(string? Cookie);
-    public record CreateRequest(string Name, string Purpose, string[] Scopes, int ExpiresInDays, string OperationId = "");
+    /// <param name="Scopes">即将创建的密钥需要的权限，与已授权的合并。</param>
+    /// <param name="Only">只更新已授权数据中的这几项，用于客户端刚刷新过部分数据时。</param>
+    public record SyncRequest(string? Cookie, string[]? Scopes = null, string[]? Only = null);
+    /// <param name="Purpose">用户填写的用途说明，不影响权限。</param>
+    public record CreateRequest(string Name, string[] Scopes, int ExpiresInDays, string? Purpose = null, string OperationId = "");
+    /// <summary>为空的字段保持不变。</summary>
+    public record UpdateRequest(string? Name = null, string? Purpose = null, string[]? Scopes = null);
     public record TokenRequest(string Token);
-    public record Snapshot(List<CourseActivity> Courses, ExamResponse Exams, byte[] Ics, DateTime SyncedAt);
+    static bool IsValidName(string? name) => !string.IsNullOrWhiteSpace(name) && name.Trim().Length <= 80;
+    static bool IsValidPurpose(string? purpose) => (purpose?.Trim().Length ?? 0) <= 200;
 
     sealed record SchoolAccount(string Student, string Subject);
     /// Null means that the school does not recognise the cookie.
@@ -81,8 +87,37 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
         var session = await keys.Validate(Bearer, "session");
         if (session == null) return ManagementSessionExpired();
         await using var db = await factory.CreateDbContextAsync();
-        var records = await db.UserAccessRecords.Where(k => k.Subject == session.Subject && (k.Purpose == "mcp" || k.Purpose == "cal")).OrderByDescending(k => k.CreatedAt).ToListAsync();
+        var records = await db.UserAccessRecords.Where(k => k.Subject == session.Subject && k.Kind == "key").OrderByDescending(k => k.CreatedAt).ToListAsync();
         return Ok(records.Select(Metadata));
+    }
+    /// <summary>本校可以授予的权限，供客户端列出勾选项。</summary>
+    [HttpGet("me/keys/scopes")]
+    public async Task<IActionResult> Scopes()
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (await keys.Validate(Bearer, "session") == null) return ManagementSessionExpired();
+        return Ok(UserDataScopes.All.Select(s => new { s.Scope, s.Name, s.Sensitive, s.Exclusive, s.Requires }));
+    }
+    [HttpPatch("me/keys/{id}")]
+    public async Task<IActionResult> Update(string id, UpdateRequest input)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var session = await keys.Validate(Bearer, "session");
+        if (session == null) return ManagementSessionExpired();
+        var scopes = input.Scopes == null ? null : UserDataScopes.Normalize(input.Scopes);
+        if ((input.Name != null && !IsValidName(input.Name)) || !IsValidPurpose(input.Purpose) || (input.Scopes != null && scopes == null))
+            return BadRequest(new { error = "invalid_request" });
+        try
+        {
+            var record = await keys.Update(session.Subject, id, input.Name?.Trim(), input.Purpose?.Trim(), scopes);
+            logger.LogInformation("用户修改密钥 {KeyId}，当前权限: {Scopes}", id, record.Scopes);
+            return Ok(Metadata(record));
+        }
+        catch (KeyNotFoundException) { return NotFound(); }
+        catch (InvalidOperationException ex) when (ex.Message is "key_inactive" or "scope_exclusive")
+        {
+            return Conflict(new { error = ex.Message });
+        }
     }
     [HttpPost("me/keys/{id}/reveal")]
     public async Task<IActionResult> Reveal(string id)
@@ -130,13 +165,12 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
         var session = await keys.Validate(Bearer, "session");
         if (session == null) return ManagementSessionExpired();
         if (!Guid.TryParseExact(input.OperationId, "N", out _)) return BadRequest(new { error = "invalid_operation_id" });
-        var scopes = input.Scopes ?? [];
-        if (string.IsNullOrWhiteSpace(input.Name) || input.Name.Length > 80 || input.ExpiresInDays < 1 || input.ExpiresInDays > 365 ||
-            (input.Purpose != "mcp" && input.Purpose != "cal") || scopes.Length == 0 ||
-            scopes.Any(s => !(input.Purpose == "cal" ? s == "calendar:read" : s is "courses:read" or "exams:read"))) return BadRequest(new { error = "invalid_request" });
+        var scopes = UserDataScopes.Normalize(input.Scopes);
+        if (!IsValidName(input.Name) || !IsValidPurpose(input.Purpose) || input.ExpiresInDays is < 1 or > 365 || scopes == null)
+            return BadRequest(new { error = "invalid_request" });
         try
         {
-            var issued = await keys.CreateOnce(session.Subject, input.OperationId, input.Purpose, input.Name.Trim(), string.Join(' ', scopes.Distinct().Order()), input.ExpiresInDays, protection.CreateProtector("user-key-creation-replay-v1"), requireSnapshot: true);
+            var issued = await keys.CreateOnce(session.Subject, input.OperationId, input.Name.Trim(), input.Purpose?.Trim() ?? "", scopes, input.ExpiresInDays, protection.CreateProtector("user-key-creation-replay-v1"), requireSnapshot: true);
             return Ok(new { key = Metadata(issued.Record), token = issued.Token, replayed = issued.Replayed });
         }
         catch (InvalidOperationException ex) when (ex.Message is "idempotency_conflict" or "sync_required")
@@ -150,12 +184,11 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
         var session = await keys.Validate(Bearer, "session");
         if (session == null) return ManagementSessionExpired();
         await using var db = await factory.CreateDbContextAsync();
-        var key = await db.UserAccessRecords.SingleOrDefaultAsync(k => k.Id == id && k.Subject == session.Subject && (k.Purpose == "mcp" || k.Purpose == "cal"));
+        var key = await db.UserAccessRecords.SingleOrDefaultAsync(k => k.Id == id && k.Subject == session.Subject && k.Kind == "key");
         if (key == null) return NotFound();
         key.RevokedAt ??= DateTime.UtcNow;
         await db.SaveChangesAsync();
-        if (!await db.UserAccessRecords.AnyAsync(k => k.Subject == session.Subject && (k.Purpose == "mcp" || k.Purpose == "cal") && k.RevokedAt == null && k.ExpiresAt > DateTime.UtcNow))
-            await db.UserAccessRecords.Where(k => k.Subject == session.Subject && k.Purpose == "snapshot").ExecuteDeleteAsync();
+        await keys.DropUnusedSnapshots(session.Subject);
         return NoContent();
     }
     [HttpDelete("me/keys")]
@@ -164,43 +197,36 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
         var session = await keys.Validate(Bearer, "session");
         if (session == null) return ManagementSessionExpired();
         await using var db = await factory.CreateDbContextAsync();
-        var records = await db.UserAccessRecords.Where(k => k.Subject == session.Subject && (k.Purpose == "mcp" || k.Purpose == "cal")).ToListAsync();
+        var records = await db.UserAccessRecords.Where(k => k.Subject == session.Subject && k.Kind == "key").ToListAsync();
         foreach (var key in records) key.RevokedAt ??= DateTime.UtcNow;
         await db.SaveChangesAsync();
-        await db.UserAccessRecords.Where(k => k.Subject == session.Subject && k.Purpose == "snapshot").ExecuteDeleteAsync();
+        await keys.DropUnusedSnapshots(session.Subject);
         return NoContent();
     }
+    /// <summary>
+    /// 更新有效密钥已授权的数据，尽量复用普通查询留下的缓存。
+    /// 至少一项成功即返回 200，每项的结果单独列出。
+    /// </summary>
     [HttpPost("me/sync")]
-    public async Task<IActionResult> Sync(SessionRequest input)
+    public async Task<IActionResult> Sync(SyncRequest input)
     {
         var session = await keys.Validate(Bearer, "session");
         if (session == null) return ManagementSessionExpired();
+        if (input.Scopes != null && UserDataScopes.Normalize(input.Scopes) == null) return BadRequest(new { error = "invalid_request" });
         SchoolAccount? account;
         try { account = await Identify(input.Cookie); }
         catch (Exception ex) when (IsUpstreamFailure(ex)) { return UpstreamUnavailable(ex); }
         if (account == null) return SchoolSessionExpired();
         // Another account, or the same one with a changed ID set: both need a new management session.
         if (session.Subject != account.Subject) return ManagementSessionExpired();
-        List<CourseActivity> courseData;
-        ExamResponse examData;
-        try
-        {
-            courseData = await courses.GetCoursesAsync(account.Student, input.Cookie!);
-            examData = await exams.GetConfirmedExamArrangementsAsync(input.Cookie!, account.Student);
-        }
+        var scopes = await keys.ActiveScopes(session.Subject);
+        if (input.Only != null) scopes.IntersectWith(input.Only);
+        scopes.UnionWith(input.Scopes ?? []);
+        IReadOnlyList<ScopeSync> results;
+        try { results = await data.SyncAsync(session.Subject, account.Student, input.Cookie!, scopes, () => SessionLost(input.Cookie)); }
         catch (UnAuthenticationError) { return SchoolSessionExpired(); }
-        catch (Exception ex) when (IsUpstreamFailure(ex))
-        {
-            // An expired session can also end on a login page that the parsers reject as bad data.
-            // The identity may be cached, so ask the school again before blaming the upstream.
-            if (ex is not (HttpRequestException or OperationCanceledException) && await SessionLost(input.Cookie)) return SchoolSessionExpired();
-            return UpstreamUnavailable(ex);
-        }
-        examData = JsonSerializer.Deserialize<ExamResponse>(JsonSerializer.Serialize(examData, Json), Json)!;
-        foreach (var exam in examData.Exams) exam.Seat = "";
-        var snapshot = new Snapshot(courseData, examData, calendar.Render(courseData, examData, null), DateTime.UtcNow);
-        await keys.SaveSnapshot(session.Subject, JsonSerializer.Serialize(snapshot, Json), TimeSpan.FromDays(30));
-        return Ok(new { snapshot.SyncedAt });
+        if (results.Count > 0 && results.All(r => r.Error != null)) return StatusCode(503, new { error = "upstream_unavailable" });
+        return Ok(new { scopes = results });
     }
     async Task<bool> SessionLost(string? cookie)
     {
@@ -214,30 +240,37 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
         var session = await keys.Validate(Bearer, "session");
         if (session == null) return ManagementSessionExpired();
         await using var db = await factory.CreateDbContextAsync();
-        var record = await db.UserAccessRecords.SingleOrDefaultAsync(k => k.Subject == session.Subject && k.Purpose == "snapshot" && k.ExpiresAt > DateTime.UtcNow);
+        var now = DateTime.UtcNow;
+        var expiry = await db.UserAccessRecords.Where(k => k.Subject == session.Subject && k.Kind == "snapshot" && k.ExpiresAt > now)
+            .Select(k => new { k.Scopes, k.CreatedAt, k.ExpiresAt }).ToDictionaryAsync(k => k.Scopes);
+        // Lists what the active keys need, so that a missing snapshot is visible too.
         return Ok(new
         {
-            syncedAt = record == null ? (DateTime?)null : JsonSerializer.Deserialize<Snapshot>(record.Payload, Json)!.SyncedAt,
-            expiresAt = Utc(record?.ExpiresAt)
+            scopes = UserDataScopes.Snapshots(await keys.ActiveScopes(session.Subject)).Select(scope =>
+            {
+                var snapshot = expiry.GetValueOrDefault(scope);
+                return new { scope, syncedAt = Utc(snapshot?.CreatedAt), expiresAt = Utc(snapshot?.ExpiresAt) };
+            })
         });
     }
     [HttpGet("calendar/feed.ics"), EnableRateLimiting(UserKeyExtensions.FeedPolicy)]
     public async Task<IActionResult> Feed(string token)
     {
         Response.Headers.CacheControl = "no-store";
-        var key = await keys.Validate(token, "cal");
-        if (key == null || !UserAccessService.HasScope(key, "calendar:read")) return Unauthorized();
-        var data = await Read(key.Subject);
-        if (data == null) { Response.Headers.RetryAfter = "3600"; return StatusCode(503); }
-        return File(data.Ics, "text/calendar; charset=utf-8");
+        var key = await keys.Validate(token, "key");
+        if (key == null || !UserAccessService.HasScope(key, UserDataScopes.Calendar)) return Unauthorized();
+        var ics = await data.ReadCalendarAsync(key.Subject);
+        if (ics == null) { Response.Headers.RetryAfter = "3600"; return StatusCode(503); }
+        return File(ics, "text/calendar; charset=utf-8");
     }
     [HttpPost("internal/mcp/introspect"), EnableRateLimiting(UserKeyExtensions.InternalPolicy)]
     public async Task<IActionResult> Introspect(TokenRequest input)
     {
         Response.Headers.CacheControl = "no-store";
         if (!Request.HasValidServiceCredential()) return ServiceUnauthorized();
-        var key = await keys.Validate(input.Token, "mcp");
-        if (key == null) return Unauthorized(new { error = "invalid_key" });
+        var key = await keys.Validate(input.Token, "key");
+        // Calendar keys travel in URLs and are not accepted anywhere else.
+        if (key == null || UserDataScopes.IsExclusive(key.Scopes)) return Unauthorized(new { error = "invalid_key" });
         var grant = await keys.Issue(key.Subject, "grant", "", key.Scopes, TimeSpan.FromSeconds(30), key.Id);
         return Ok(new { scopes = key.Scopes.Split(' '), grant = grant.Token });
     }
@@ -248,16 +281,9 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
         if (!Request.HasValidServiceCredential()) return ServiceUnauthorized();
         var key = await keys.Validate(Bearer, "grant");
         if (key == null) return Unauthorized(new { error = "invalid_grant" });
-        if (resource is not ("courses" or "exams") || !UserAccessService.HasScope(key, resource + ":read")) return StatusCode(403, new { error = "insufficient_scope" });
-        var data = await Read(key.Subject);
-        if (data == null) return Conflict(new { error = "sync_required" });
-        return Ok(new { data.SyncedAt, data = resource == "courses" ? (object)data.Courses : data.Exams });
-    }
-    async Task<Snapshot?> Read(string subject)
-    {
-        await using var db = await factory.CreateDbContextAsync();
-        if (!await db.UserAccessRecords.AnyAsync(k => k.Subject == subject && (k.Purpose == "mcp" || k.Purpose == "cal") && k.RevokedAt == null && k.ExpiresAt > DateTime.UtcNow)) return null;
-        var record = await db.UserAccessRecords.SingleOrDefaultAsync(k => k.Subject == subject && k.Purpose == "snapshot");
-        return record == null || record.ExpiresAt <= DateTime.UtcNow ? null : JsonSerializer.Deserialize<Snapshot>(record.Payload, Json);
+        var scope = UserDataScopes.All.FirstOrDefault(s => s.Resource == resource && !s.Exclusive);
+        if (scope == null || !UserAccessService.HasScope(key, scope.Scope)) return StatusCode(403, new { error = "insufficient_scope" });
+        var result = await data.ReadAsync(key.Subject, scope, key);
+        return result == null ? Conflict(new { error = "sync_required" }) : Ok(result);
     }
 }

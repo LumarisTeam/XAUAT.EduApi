@@ -35,6 +35,8 @@ public sealed class UserKeysApiTests : IAsyncLifetime
     private readonly Mock<ICookieCodeService> _identity = new();
     private readonly Mock<ICourseService> _courses = new();
     private readonly Mock<IExamService> _exams = new();
+    private readonly Mock<IScoreService> _scores = new();
+    private readonly Mock<IProgramService> _programs = new();
     private SqliteContextFactory _factory = null!;
     private WebApplication _app = null!;
     private HttpClient _http = null!;
@@ -61,6 +63,8 @@ public sealed class UserKeysApiTests : IAsyncLifetime
         builder.Services.Replace(ServiceDescriptor.Singleton(_identity.Object));
         builder.Services.Replace(ServiceDescriptor.Singleton(_courses.Object));
         builder.Services.Replace(ServiceDescriptor.Singleton(_exams.Object));
+        builder.Services.Replace(ServiceDescriptor.Singleton(_scores.Object));
+        builder.Services.Replace(ServiceDescriptor.Singleton(_programs.Object));
         _app = builder.Build();
         _app.UseErrorHandling().UseRateLimiter();
         _app.MapControllers();
@@ -108,16 +112,32 @@ public sealed class UserKeysApiTests : IAsyncLifetime
         return body.GetProperty("token").GetString()!;
     }
 
-    private async Task Sync(string session, string cookie)
-        => Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Post, "/v1/me/sync", new { cookie }, session)).Status);
-
-    private async Task<(string Id, string Token)> CreateKey(string session, string purpose, params string[] scopes)
+    private async Task<JsonElement> Sync(string session, string cookie, params string[] scopes)
     {
-        var (status, body, _) = await Send(HttpMethod.Post, "/v1/me/keys",
-            new { name = "pc", purpose, scopes, expiresInDays = 90, operationId = Guid.NewGuid().ToString("N") }, session);
+        var (status, body, _) = await Send(HttpMethod.Post, "/v1/me/sync", new { cookie, scopes = scopes.Length == 0 ? null : scopes }, session);
+        Assert.Equal(HttpStatusCode.OK, status);
+        return body.GetProperty("scopes");
+    }
+
+    private async Task<(string Id, string Token)> CreateKey(string session, params string[] scopes)
+    {
+        var (status, body, _) = await Send(HttpMethod.Post, "/v1/me/keys", NewKey(scopes), session);
         Assert.Equal(HttpStatusCode.OK, status);
         return (body.GetProperty("key").GetProperty("id").GetString()!, body.GetProperty("token").GetString()!);
     }
+
+    private static object NewKey(params string[] scopes)
+        => new { name = "pc", purpose = "宿舍电脑", scopes, expiresInDays = 90, operationId = Guid.NewGuid().ToString("N") };
+
+    private async Task<string> Grant(string token)
+    {
+        var (status, body, _) = await Send(HttpMethod.Post, "/v1/internal/mcp/introspect", new { token }, service: ServiceToken);
+        Assert.Equal(HttpStatusCode.OK, status);
+        return body.GetProperty("grant").GetString()!;
+    }
+
+    private Task<(HttpStatusCode Status, JsonElement Body, HttpResponseMessage Response)> ReadData(string grant, string resource)
+        => Send(HttpMethod.Get, "/v1/internal/me/" + resource, bearer: grant, service: ServiceToken);
 
     private static void AssertError(HttpStatusCode status, string error,
         (HttpStatusCode Status, JsonElement Body, HttpResponseMessage Response) result)
@@ -130,36 +150,186 @@ public sealed class UserKeysApiTests : IAsyncLifetime
     public async Task Should_share_synced_data_through_mcp_and_calendar_keys()
     {
         var session = await OpenSession("c", "111222");
-        AssertError(HttpStatusCode.Conflict, "sync_required", await Send(HttpMethod.Post, "/v1/me/keys",
-            new { name = "pc", purpose = "mcp", scopes = new[] { "courses:read" }, expiresInDays = 90, operationId = Guid.NewGuid().ToString("N") }, session));
-        var empty = await Send(HttpMethod.Get, "/v1/me/sync", bearer: session);
-        Assert.Equal(HttpStatusCode.OK, empty.Status);
-        Assert.Equal(JsonValueKind.Null, empty.Body.GetProperty("syncedAt").ValueKind);
-        Assert.Equal(JsonValueKind.Null, empty.Body.GetProperty("expiresAt").ValueKind);
+        AssertError(HttpStatusCode.Conflict, "sync_required", await Send(HttpMethod.Post, "/v1/me/keys", NewKey("courses:read"), session));
+        Assert.Equal(0, (await Send(HttpMethod.Get, "/v1/me/sync", bearer: session)).Body.GetProperty("scopes").GetArrayLength());
+        Assert.Equal(0, (await Sync(session, "c")).GetArrayLength());
 
-        await Sync(session, "c");
+        await Sync(session, "c", "courses:read");
+        // 只有课程快照，不能用来创建考试密钥。
+        AssertError(HttpStatusCode.Conflict, "sync_required", await Send(HttpMethod.Post, "/v1/me/keys", NewKey("exams:read"), session));
+        var mcp = await CreateKey(session, "courses:read");
+        await Sync(session, "c", "calendar:read");
+        var cal = await CreateKey(session, "calendar:read");
 
-        var status = await Send(HttpMethod.Get, "/v1/me/sync", bearer: session);
-        Assert.InRange(status.Body.GetProperty("syncedAt").GetDateTimeOffset(), DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow);
-        Assert.InRange(status.Body.GetProperty("expiresAt").GetDateTimeOffset(), DateTimeOffset.UtcNow.AddDays(29), DateTimeOffset.UtcNow.AddDays(30));
-        Assert.EndsWith("Z", status.Body.GetProperty("expiresAt").GetString());
+        var status = (await Send(HttpMethod.Get, "/v1/me/sync", bearer: session)).Body.GetProperty("scopes");
+        Assert.Equal(["courses:read", "calendar:read"], status.EnumerateArray().Select(s => s.GetProperty("scope").GetString()));
+        Assert.InRange(status[0].GetProperty("syncedAt").GetDateTimeOffset(), DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow);
+        Assert.InRange(status[0].GetProperty("expiresAt").GetDateTimeOffset(), DateTimeOffset.UtcNow.AddDays(29), DateTimeOffset.UtcNow.AddDays(30));
+        Assert.EndsWith("Z", status[0].GetProperty("expiresAt").GetString());
 
-        var mcp = await CreateKey(session, "mcp", "courses:read");
-        var introspection = await Send(HttpMethod.Post, "/v1/internal/mcp/introspect", new { token = mcp.Token }, service: ServiceToken);
-        Assert.Equal(HttpStatusCode.OK, introspection.Status);
-        var grant = introspection.Body.GetProperty("grant").GetString();
-        var data = await Send(HttpMethod.Get, "/v1/internal/me/courses", bearer: grant, service: ServiceToken);
-        Assert.Equal("高等数学", data.Body.GetProperty("data")[0].GetProperty("courseName").GetString());
-        AssertError(HttpStatusCode.Forbidden, "insufficient_scope", await Send(HttpMethod.Get, "/v1/internal/me/exams", bearer: grant, service: ServiceToken));
+        var grant = await Grant(mcp.Token);
+        Assert.Equal("高等数学", (await ReadData(grant, "courses")).Body.GetProperty("data")[0].GetProperty("courseName").GetString());
+        AssertError(HttpStatusCode.Forbidden, "insufficient_scope", await ReadData(grant, "exams"));
+        AssertError(HttpStatusCode.Forbidden, "insufficient_scope", await ReadData(grant, "unknown"));
 
-        var cal = await CreateKey(session, "cal", "calendar:read");
         var ics = await _http.GetStringAsync("/v1/calendar/feed.ics?token=" + cal.Token);
         Assert.Contains("LOCATION:教室: 教学楼B202\r\n", ics);
         Assert.DoesNotContain("座位号", ics);
+        // 两类密钥不能互换。
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.GetAsync("/v1/calendar/feed.ics?token=" + mcp.Token)).StatusCode);
+        AssertError(HttpStatusCode.Unauthorized, "invalid_key", await Send(HttpMethod.Post, "/v1/internal/mcp/introspect", new { token = cal.Token }, service: ServiceToken));
 
         var keys = await Send(HttpMethod.Get, "/v1/me/keys", bearer: session);
         Assert.Equal(2, keys.Body.GetArrayLength());
+        Assert.Equal("宿舍电脑", keys.Body[0].GetProperty("purpose").GetString());
         Assert.EndsWith("Z", keys.Body[0].GetProperty("expiresAt").GetString());
+    }
+
+    [Fact]
+    public async Task Should_return_only_fields_covered_by_the_selected_scopes()
+    {
+        var module = new ProgramModule
+        {
+            Name = "必修", PassedCredits = 3, OuterCourses = [Course("外")],
+            Children = [new ProgramModule { Name = "数学", Courses = [Course("内")] }]
+        };
+        static ModuleCourse Course(string name) => new(name, null, 3, true, [], "95", "4.5", "PASSED", null, null);
+        _programs.Setup(x => x.GetModules(It.IsAny<string>(), It.IsAny<IReadOnlyCollection<string>>(), null, true)).ReturnsAsync([module]);
+        _programs.Setup(x => x.GetConfirmedTrainProgramAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync([new PlanCourse { Name = "线性代数" }]);
+        _scores.Setup(x => x.GetConfirmedScoresAsync("111222", "c", It.IsAny<DateTime>()))
+            .ReturnsAsync([new SemesterScores("2026-2027-1", [new ScoreResponse { Name = "高等数学", Grade = "95", UserId = "111222" }])]);
+        var session = await OpenSession("c", "111222");
+        await Sync(session, "c", "exams:read", "exams.seat:read", "progress:read", "program:read", "scores:read");
+        var narrow = await Grant((await CreateKey(session, "exams:read", "progress:read")).Token);
+        var wide = await Grant((await CreateKey(session, "exams:read", "exams.seat:read", "progress:read", "program:read", "scores:read")).Token);
+
+        Assert.Equal("", (await ReadData(narrow, "exams")).Body.GetProperty("data").GetProperty("exams")[0].GetProperty("seat").GetString());
+        Assert.Equal("12", (await ReadData(wide, "exams")).Body.GetProperty("data").GetProperty("exams")[0].GetProperty("seat").GetString());
+
+        var hidden = (await ReadData(narrow, "progress")).Body.GetProperty("data")[0];
+        Assert.Equal(3, hidden.GetProperty("passedCredits").GetDouble());
+        Assert.DoesNotContain("95", hidden.GetRawText());
+        Assert.DoesNotContain("4.5", hidden.GetRawText());
+        Assert.Equal("内", hidden.GetProperty("children")[0].GetProperty("courses")[0].GetProperty("name").GetString());
+        Assert.Contains("95", (await ReadData(wide, "progress")).Body.GetRawText());
+
+        Assert.Equal("线性代数", (await ReadData(wide, "program")).Body.GetProperty("data")[0].GetProperty("name").GetString());
+        var scores = (await ReadData(wide, "scores")).Body;
+        Assert.Equal("2026-2027-1", scores.GetProperty("data")[0].GetProperty("semester").GetString());
+        Assert.Equal("95", scores.GetProperty("data")[0].GetProperty("scores")[0].GetProperty("grade").GetString());
+        Assert.DoesNotContain("111222", scores.GetRawText());
+    }
+
+    [Fact]
+    public async Task Should_change_scopes_of_existing_key_without_replacing_it()
+    {
+        var session = await OpenSession("c", "111222");
+        await Sync(session, "c", "courses:read", "exams:read");
+        var key = await CreateKey(session, "courses:read", "exams:read");
+        var grant = await Grant(key.Token);
+        Task<(HttpStatusCode Status, JsonElement Body, HttpResponseMessage Response)> Patch(object body, string? bearer = null, string? id = null)
+            => Send(HttpMethod.Patch, "/v1/me/keys/" + (id ?? key.Id), body, bearer ?? session);
+
+        var narrowed = await Patch(new { scopes = new[] { "courses:read" } });
+        Assert.Equal(HttpStatusCode.OK, narrowed.Status);
+        Assert.Equal("pc", narrowed.Body.GetProperty("name").GetString());
+        // 旧权限下签发的临时授权立即失效，不再需要的数据也已删除。
+        Assert.Equal(HttpStatusCode.Unauthorized, (await ReadData(grant, "exams")).Status);
+        AssertError(HttpStatusCode.Forbidden, "insufficient_scope", await ReadData(await Grant(key.Token), "exams"));
+        await using (var db = _factory.CreateDbContext())
+            Assert.Equal(["courses:read"], await db.UserAccessRecords.Where(k => k.Kind == "snapshot").Select(k => k.Scopes).ToListAsync());
+
+        var widened = await Patch(new { name = " 笔记本 ", purpose = "", scopes = new[] { "exams:read", "courses:read" } });
+        Assert.Equal("笔记本", widened.Body.GetProperty("name").GetString());
+        Assert.Equal("", widened.Body.GetProperty("purpose").GetString());
+        AssertError(HttpStatusCode.Conflict, "sync_required", await ReadData(await Grant(key.Token), "exams"));
+        await Sync(session, "c");
+        Assert.Equal(HttpStatusCode.OK, (await ReadData(await Grant(key.Token), "exams")).Status);
+
+        var other = await OpenSession("d", "999");
+        Assert.Equal(HttpStatusCode.NotFound, (await Patch(new { name = "x" }, bearer: other)).Status);
+        AssertError(HttpStatusCode.Conflict, "scope_exclusive", await Patch(new { scopes = new[] { "calendar:read" } }));
+        await Sync(session, "c", "calendar:read");
+        var calendar = await CreateKey(session, "calendar:read");
+        AssertError(HttpStatusCode.Conflict, "scope_exclusive", await Patch(new { scopes = new[] { "courses:read" } }, id: calendar.Id));
+        Assert.Equal(HttpStatusCode.OK, (await Patch(new { name = "手机" }, id: calendar.Id)).Status);
+
+        await Send(HttpMethod.Delete, "/v1/me/keys/" + key.Id, bearer: session);
+        AssertError(HttpStatusCode.Conflict, "key_inactive", await Patch(new { scopes = new[] { "exams:read" } }));
+    }
+
+    [Theory]
+    [InlineData()]
+    [InlineData("unknown:read")]
+    [InlineData("exams.seat:read")]
+    [InlineData("calendar:read", "courses:read")]
+    [InlineData("courses:read exams:read")]
+    public async Task Should_reject_scope_combinations_that_cannot_be_granted(params string[] scopes)
+    {
+        var session = await OpenSession("c", "111222");
+        await Sync(session, "c", "courses:read", "exams:read");
+        var key = await CreateKey(session, "courses:read");
+
+        AssertError(HttpStatusCode.BadRequest, "invalid_request", await Send(HttpMethod.Post, "/v1/me/keys", NewKey(scopes), session));
+        AssertError(HttpStatusCode.BadRequest, "invalid_request", await Send(HttpMethod.Patch, "/v1/me/keys/" + key.Id, new { scopes }, session));
+        AssertError(HttpStatusCode.BadRequest, "invalid_request", await Send(HttpMethod.Post, "/v1/me/sync", new { cookie = "c", scopes }, session));
+    }
+
+    [Fact]
+    public async Task Should_describe_grantable_scopes()
+    {
+        var session = await OpenSession("c", "111222");
+
+        var scopes = (await Send(HttpMethod.Get, "/v1/me/keys/scopes", bearer: session)).Body.EnumerateArray()
+            .ToDictionary(s => s.GetProperty("scope").GetString()!);
+
+        Assert.True(scopes["scores:read"].GetProperty("sensitive").GetBoolean());
+        Assert.True(scopes["calendar:read"].GetProperty("exclusive").GetBoolean());
+        Assert.Equal("exams:read", scopes["exams.seat:read"].GetProperty("requires").GetString());
+        Assert.False(scopes["courses:read"].GetProperty("sensitive").GetBoolean());
+        Assert.All(scopes.Keys, a => Assert.DoesNotContain(scopes.Keys, b => a != b && b.Contains(a)));
+    }
+
+    [Fact]
+    public async Task Should_update_only_requested_data_that_is_already_authorized()
+    {
+        var session = await OpenSession("c", "111222");
+        await Sync(session, "c", "courses:read", "exams:read");
+        await CreateKey(session, "courses:read", "exams:read");
+        _exams.Invocations.Clear();
+
+        var (status, body, _) = await Send(HttpMethod.Post, "/v1/me/sync", new { cookie = "c", only = new[] { "courses:read", "scores:read" } }, session);
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal("courses:read", Assert.Single(body.GetProperty("scopes").EnumerateArray()).GetProperty("scope").GetString());
+        Assert.Empty(_exams.Invocations);
+        _scores.VerifyNoOtherCalls();
+        var none = await Send(HttpMethod.Post, "/v1/me/sync", new { cookie = "c", only = new[] { "scores:read" } }, session);
+        Assert.Equal(HttpStatusCode.OK, none.Status);
+        Assert.Equal(0, none.Body.GetProperty("scopes").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Should_publish_other_data_when_one_resource_fails()
+    {
+        var session = await OpenSession("c", "111222");
+        await Sync(session, "c", "courses:read", "exams:read");
+        await CreateKey(session, "courses:read", "exams:read", "scores:read");
+        async Task<Dictionary<string, string?>> Times() => (await Send(HttpMethod.Get, "/v1/me/sync", bearer: session)).Body.GetProperty("scopes")
+            .EnumerateArray().ToDictionary(s => s.GetProperty("scope").GetString()!, s => s.GetProperty("syncedAt").GetString());
+        var before = await Times();
+        _exams.Setup(x => x.GetConfirmedExamArrangementsAsync(It.IsAny<string>(), It.IsAny<string>())).ThrowsAsync(new InvalidDataException("unknown page"));
+        _scores.Setup(x => x.GetConfirmedScoresAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>())).ThrowsAsync(new RateLimitException());
+
+        var result = (await Sync(session, "c")).EnumerateArray().ToDictionary(s => s.GetProperty("scope").GetString()!);
+
+        Assert.Equal(JsonValueKind.Null, result["courses:read"].GetProperty("error").ValueKind);
+        Assert.Equal("upstream_unavailable", result["exams:read"].GetProperty("error").GetString());
+        Assert.Equal("rate_limited", result["scores:read"].GetProperty("error").GetString());
+        var after = await Times();
+        Assert.NotEqual(before["courses:read"], after["courses:read"]);
+        Assert.Equal(before["exams:read"], after["exams:read"]);
+        Assert.Null(after["scores:read"]);
     }
 
     [Fact]
@@ -174,16 +344,17 @@ public sealed class UserKeysApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send(HttpMethod.Get, "/v1/internal/me/courses", bearer: "x", service: ServiceToken)).Status);
 
         var session = await OpenSession("c", "111222");
-        await Sync(session, "c");
-        var key = await CreateKey(session, "mcp", "courses:read");
-        var grant = (await Send(HttpMethod.Post, "/v1/internal/mcp/introspect", new { token = key.Token }, service: ServiceToken)).Body.GetProperty("grant").GetString();
+        await Sync(session, "c", "courses:read");
+        var grant = await Grant((await CreateKey(session, "courses:read")).Token);
         await using (var db = _factory.CreateDbContext())
-            await db.UserAccessRecords.Where(k => k.Purpose == "snapshot").ExecuteDeleteAsync();
+            await db.UserAccessRecords.Where(k => k.Kind == "snapshot").ExecuteDeleteAsync();
         AssertError(HttpStatusCode.Conflict, "sync_required", await Send(HttpMethod.Get, "/v1/internal/me/courses", bearer: grant, service: ServiceToken));
     }
 
     [Theory]
     [InlineData("GET", "/v1/me/keys")]
+    [InlineData("GET", "/v1/me/keys/scopes")]
+    [InlineData("PATCH", "/v1/me/keys/x")]
     [InlineData("GET", "/v1/me/sync")]
     [InlineData("POST", "/v1/me/sync")]
     [InlineData("POST", "/v1/me/keys")]
@@ -196,7 +367,8 @@ public sealed class UserKeysApiTests : IAsyncLifetime
         object? body = path switch
         {
             "/v1/me/sync" when method == "POST" => new { cookie = "c" },
-            "/v1/me/keys" when method == "POST" => new { name = "pc", purpose = "mcp", scopes = new[] { "courses:read" }, expiresInDays = 1, operationId = "x" },
+            "/v1/me/keys" when method == "POST" => NewKey("courses:read"),
+            "/v1/me/keys/x" when method == "PATCH" => new { name = "x" },
             "/v1/me/keys/x/restore" => new { token = "x" },
             _ => null
         };
@@ -225,8 +397,9 @@ public sealed class UserKeysApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.TooManyRequests, (await Send(HttpMethod.Post, "/v1/me/keys/session", new { cookie = "limited" })).Status);
 
         var session = await OpenSession("c", "111222");
-        await Sync(session, "c");
-        var before = (await Send(HttpMethod.Get, "/v1/me/sync", bearer: session)).Body.GetProperty("syncedAt").GetString();
+        await Sync(session, "c", "exams:read");
+        await CreateKey(session, "exams:read");
+        var before = (await Send(HttpMethod.Get, "/v1/me/sync", bearer: session)).Body.GetRawText();
 
         async Task<(HttpStatusCode, JsonElement, HttpResponseMessage)> SyncFailing(Exception failure)
         {
@@ -243,15 +416,15 @@ public sealed class UserKeysApiTests : IAsyncLifetime
         _identity.Setup(x => x.ResolveCode("c", true)).ReturnsAsync("");
         AssertError(HttpStatusCode.Unauthorized, "school_session_expired", await SyncFailing(new InvalidDataException("login page")));
 
-        Assert.Equal(before, (await Send(HttpMethod.Get, "/v1/me/sync", bearer: session)).Body.GetProperty("syncedAt").GetString());
+        Assert.Equal(before, (await Send(HttpMethod.Get, "/v1/me/sync", bearer: session)).Body.GetRawText());
     }
 
     [Fact]
     public async Task Should_let_owner_manage_existing_key_after_student_record_is_added()
     {
         var first = await OpenSession("c1", "111222");
-        await Sync(first, "c1");
-        var key = await CreateKey(first, "cal", "calendar:read");
+        await Sync(first, "c1", "calendar:read");
+        var key = await CreateKey(first, "calendar:read");
 
         var second = await OpenSession("c2", "333444,111222");
 
@@ -269,16 +442,16 @@ public sealed class UserKeysApiTests : IAsyncLifetime
     public async Task Should_serve_test_account_without_contacting_school_or_touching_real_students()
     {
         var student = await OpenSession("c", "111");
-        await Sync(student, "c");
-        await CreateKey(student, "cal", "calendar:read");
+        await Sync(student, "c", "calendar:read");
+        await CreateKey(student, "calendar:read");
         _identity.Invocations.Clear();
         var cookie = $"__pstsid__={TestMarker}; SESSION={TestMarker};";
 
         var (status, body, _) = await Send(HttpMethod.Post, "/v1/me/keys/session", new { cookie });
         Assert.Equal(HttpStatusCode.OK, status);
         var session = body.GetProperty("token").GetString()!;
-        await Sync(session, cookie);
-        await CreateKey(session, "cal", "calendar:read");
+        await Sync(session, cookie, "calendar:read");
+        await CreateKey(session, "calendar:read");
 
         _identity.Verify(x => x.ResolveCode(It.IsAny<string>(), It.IsAny<bool>()), Times.Never);
         Assert.Equal(1, (await Send(HttpMethod.Get, "/v1/me/keys", bearer: session)).Body.GetArrayLength());
@@ -303,7 +476,7 @@ public sealed class UserKeysApiTests : IAsyncLifetime
             for (var i = 0; i < 20; i++)
             {
                 var session = await OpenSession($"c{i}", $"{1000 + i}");
-                slow.Add(Sync(session, $"c{i}"));
+                slow.Add(Sync(session, $"c{i}", "courses:read"));
             }
             Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref waiting) == 20, TimeSpan.FromSeconds(10)));
         }

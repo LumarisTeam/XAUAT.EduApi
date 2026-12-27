@@ -11,12 +11,22 @@ namespace XAUAT.EduApi.Services;
 
 public interface IProgramService
 {
-    Task<ProgramModule[]> GetModules(string cookie, IReadOnlyCollection<string> identities, string? type);
+    /// <param name="identities">由教务会话核实的身份，其中的学籍 ID 用作缓存键。</param>
+    /// <param name="allowCached">
+    /// 是否接受一小时内的缓存。普通查询总是重新抓取并更新缓存，共享数据同步直接复用，不再请求学校。
+    /// </param>
+    Task<ProgramModule[]> GetModules(string cookie, IReadOnlyCollection<string> identities, string? type, bool allowCached = false);
 
     public Task<List<PlanCourse>> GetAllTrainProgram(string cookie, string id, string language = "zh");
 
+    /// <summary>只返回上游确认过的培养方案课程；上游失败或没有识别到课程时抛异常，不重试。</summary>
+    Task<List<PlanCourse>> GetConfirmedTrainProgramAsync(string cookie, string id);
+
     public Task<Dictionary<string, List<PlanCourse>>> GetAllTrainPrograms(string cookie, string id, string language = "zh");
 }
+
+/// <summary>账号下的一个培养方案；单学籍账号没有类型信息时 <c>Type</c> 为空。</summary>
+public sealed record CompletionPlan(string StudentId, string? Type);
 
 public class ProgramService(
     IHttpClientFactory httpClientFactory,
@@ -28,6 +38,7 @@ public class ProgramService(
     : IProgramService
 {
     private const string BaseUrl = "https://swjw.xauat.edu.cn";
+    private static readonly TimeSpan CompletionLifetime = TimeSpan.FromHours(1);
     private readonly ILogger<ProgramService>? _logger = logger;
     private readonly IStudentRateLimitExecutor _rateLimitExecutor =
         rateLimitExecutor ?? NoOpStudentRateLimitExecutor.Instance;
@@ -39,6 +50,48 @@ public class ProgramService(
         var results = await Task.WhenAll(tasks);
 
         return results.SelectMany(x => x).ToList();
+    }
+
+    public async Task<List<PlanCourse>> GetConfirmedTrainProgramAsync(string cookie, string id)
+    {
+        if (testAccountResolver?.IsTestAccount(cookie: cookie, studentId: id) == true)
+            return await testDataProvider!.GetProgramAsync();
+
+        var courses = new List<PlanCourse>();
+        foreach (var studentId in id.Split(','))
+        {
+            // 普通查询会把抓取失败缓存成空列表，所以只信任非空的缓存。
+            var key = CacheKeys.TrainProgram(studentId);
+            var program = await cacheService.GetAsync<List<PlanCourse>>(key);
+            if (program is not { Count: > 0 })
+            {
+                program = await _rateLimitExecutor.ExecuteAsync([studentId], () => FetchTrainProgram(cookie, studentId, strict: true));
+                if (program.Count == 0) throw new InvalidDataException("培养方案中没有可识别的课程");
+                await cacheService.SetAsync(key, program, TimeSpan.FromDays(1));
+            }
+            courses.AddRange(program);
+        }
+        return courses;
+    }
+
+    private async Task<List<PlanCourse>> FetchTrainProgram(string cookie, string id, bool strict)
+    {
+        using var request =
+            new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/student/for-std/program/root-module-json/{id}")
+                .WithCookie(cookie);
+
+        using var httpClient = httpClientFactory.CreateClient();
+        httpClient.Timeout = TimeSpan.FromSeconds(5);
+
+        using var response = await httpClient.SendAsync(request);
+        response.ThrowIfRateLimited();
+        if (strict) response.EnsureSuccessStatusCode();
+        else if (!response.IsSuccessStatusCode) return [];
+        var content = await response.Content.ReadAsStringAsync();
+
+        content.ThrowIfAuthOrRateLimited();
+
+        return GetPlanCourses(JsonSerializer.Deserialize<ProgramModel>(content) ?? new ProgramModel());
     }
 
     private async Task<List<PlanCourse>> GetAllTrainProgramByOneId(string cookie, string id, string language)
@@ -59,31 +112,13 @@ public class ProgramService(
                     .WaitAndRetryAsync(3, retryAttempt => TimeSpan.FromSeconds(6 * Math.Pow(2, retryAttempt - 1)));
 
                 return await _rateLimitExecutor.ExecuteAsync([id], () =>
-                    retryPolicy.ExecuteAsync(async () =>
-                    {
-                        var request =
-                            new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/student/for-std/program/root-module-json/{id}")
-                                .WithCookie(cookie);
-
-                        using var httpClient = httpClientFactory.CreateClient();
-                        httpClient.Timeout = TimeSpan.FromSeconds(5);
-
-                        using var response = await httpClient.SendAsync(request);
-                        response.ThrowIfRateLimited();
-                        if (!response.IsSuccessStatusCode) return [];
-                        var content = await response.Content.ReadAsStringAsync();
-
-                        content.ThrowIfAuthOrRateLimited();
-
-                        var result = JsonSerializer.Deserialize<ProgramModel>(content) ?? new ProgramModel();
-
-                        return GetPlanCourses(result);
-                    }));
+                    retryPolicy.ExecuteAsync(() => FetchTrainProgram(cookie, id, strict: false)));
             },
             TimeSpan.FromDays(1));
     }
 
-    public async Task<ProgramModule[]> GetModules(string cookie, IReadOnlyCollection<string> identities, string? type)
+    public async Task<ProgramModule[]> GetModules(string cookie, IReadOnlyCollection<string> identities, string? type,
+        bool allowCached = false)
     {
         if (string.IsNullOrWhiteSpace(cookie)) throw new UnAuthenticationError();
         if (testAccountResolver?.IsTestAccount(cookie: cookie) == true) return [];
@@ -103,30 +138,64 @@ public class ProgramService(
             return (html, response.RequestMessage?.RequestUri);
         }
 
-        var index = await _rateLimitExecutor.ExecuteAsync(identities, () => Fetch(indexUrl));
-        var plans = ProgramCompletionParser.ReadPlans(index.Html).Distinct().ToArray();
+        var studentIds = identities.Where(x => x.Length > 0 && x.All(char.IsAsciiDigit)).ToArray();
         type = type?.Trim();
         bool Matches(string? value) => string.IsNullOrEmpty(type) || value == type;
 
-        // 单学籍账号可能直接重定向到详情页。
-        if (plans.Length == 0)
+        // 身份没有解析出来时不读写缓存。
+        async Task<T?> Cached<T>(string key) where T : class
+            => allowCached && studentIds.Length > 0 ? await cacheService.GetAsync<T>(key) : null;
+        async Task Store<T>(string key, T value)
         {
-            var id = index.Url?.Segments.LastOrDefault()?.Trim('/');
-            if (string.IsNullOrEmpty(id) || !id.All(char.IsAsciiDigit))
-                id = identities.Where(x => x.Length > 0 && x.All(char.IsAsciiDigit)).SingleOrDefault();
-            if (id == null) throw new InvalidDataException("Missing program enrollment");
-            var root = ProgramCompletionParser.Parse(index.Html, id);
-            return Matches(root.CultivateType) || string.IsNullOrEmpty(root.CultivateType) ? [root] : [];
+            if (studentIds.Length > 0) await cacheService.SetAsync(key, value, CompletionLifetime);
         }
+
+        var plans = await Cached<CompletionPlan[]>(CacheKeys.CompletionPlans(studentIds));
+        // 单学籍账号的概览页就是详情页，对应的缓存可能单独过期。
+        if (plans is [{ Type: null }] && await Cached<ProgramModule>(CacheKeys.Completion(plans[0].StudentId)) == null) plans = null;
+        if (plans == null)
+        {
+            var index = await _rateLimitExecutor.ExecuteAsync(identities, () => Fetch(indexUrl));
+            plans = ProgramCompletionParser.ReadPlans(index.Html).Distinct()
+                .Select(plan => new CompletionPlan(plan.StudentId, plan.Type)).ToArray();
+
+            // 单学籍账号可能直接重定向到详情页。
+            if (plans.Length == 0)
+            {
+                var id = index.Url?.Segments.LastOrDefault()?.Trim('/');
+                if (string.IsNullOrEmpty(id) || !id.All(char.IsAsciiDigit)) id = studentIds.SingleOrDefault();
+                if (id == null) throw new InvalidDataException("Missing program enrollment");
+                var root = ProgramCompletionParser.Parse(index.Html, id);
+                await Store(CacheKeys.Completion(id), root);
+                await Store<CompletionPlan[]>(CacheKeys.CompletionPlans(studentIds), [new CompletionPlan(id, null)]);
+                return Single(root);
+            }
+            await Store(CacheKeys.CompletionPlans(studentIds), plans);
+        }
+        else if (plans is [{ Type: null }])
+        {
+            var root = await Cached<ProgramModule>(CacheKeys.Completion(plans[0].StudentId));
+            if (root != null) return Single(root);
+        }
+
+        ProgramModule[] Single(ProgramModule root)
+            => Matches(root.CultivateType) || string.IsNullOrEmpty(root.CultivateType) ? [root] : [];
 
         var results = new List<ProgramModule>();
         foreach (var plan in plans.Where(plan => Matches(plan.Type)))
         {
-            var detail = await _rateLimitExecutor.ExecuteAsync([plan.StudentId], () => Fetch($"{indexUrl}/info/{plan.StudentId}"));
-            var root = ProgramCompletionParser.Parse(detail.Html, plan.StudentId);
-            if (!string.IsNullOrWhiteSpace(root.CultivateType) && root.CultivateType != plan.Type)
-                throw new InvalidDataException("Unexpected program type");
-            results.Add(root with { CultivateType = plan.Type });
+            var key = CacheKeys.Completion(plan.StudentId);
+            var module = await Cached<ProgramModule>(key);
+            if (module == null)
+            {
+                var detail = await _rateLimitExecutor.ExecuteAsync([plan.StudentId], () => Fetch($"{indexUrl}/info/{plan.StudentId}"));
+                var root = ProgramCompletionParser.Parse(detail.Html, plan.StudentId);
+                if (!string.IsNullOrWhiteSpace(root.CultivateType) && root.CultivateType != plan.Type)
+                    throw new InvalidDataException("Unexpected program type");
+                module = root with { CultivateType = plan.Type };
+                await Store(key, module);
+            }
+            results.Add(module);
         }
         return results.ToArray();
     }

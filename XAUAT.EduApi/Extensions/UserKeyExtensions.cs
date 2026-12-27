@@ -40,6 +40,7 @@ public static class UserKeyExtensions
                 provider.GetRequiredService<IDataProtectionProvider>(), configuration.UserKeysDataProtectionPath));
         services.AddScoped<CalendarService>();
         services.AddScoped<UserAccessService>();
+        services.AddScoped<UserDataSyncService>();
         services.AddHostedService<UserAccessCleanupService>();
         return services;
     }
@@ -58,7 +59,7 @@ public static class UserKeyExtensions
         => CredentialPartition(context, context.Request.GetBearerToken(), "lum_session_");
 
     internal static string FeedPartition(HttpContext context)
-        => CredentialPartition(context, context.Request.Query["token"].ToString(), "lum_cal_");
+        => CredentialPartition(context, context.Request.Query["token"].ToString(), "lum_key_");
 
     internal static string SessionPartition(HttpContext context)
         => HttpContextStudentExtensions.CreateCookieRateLimitIdentity(context.Request.GetEduAuthCookie())

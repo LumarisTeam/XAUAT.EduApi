@@ -10,8 +10,16 @@ using XAUAT.EduApi.Repos;
 
 namespace XAUAT.EduApi.Services;
 
+/// <summary>一个学期的成绩，<c>Semester</c> 形如 2026-2027-1。</summary>
+public sealed record SemesterScores(string Semester, List<ScoreResponse> Scores);
+
 public interface IScoreService
 {
+    /// <summary>
+    /// 全部学期的成绩，没有成绩的学期不列出。只返回上游确认过的结果：未登录、限流、上游失败或无法解析时抛异常，
+    /// 不会把失败当成没有成绩。超过 <paramref name="deadline"/> 时抛 <see cref="TimeoutException"/>，已抓到的学期留在缓存中。
+    /// </summary>
+    Task<List<SemesterScores>> GetConfirmedScoresAsync(string studentId, string cookie, DateTime deadline);
     Task<List<ScoreResponse>> GetScoresAsync(string studentId, string semester, string cookie, string language = "zh");
     Task<SemesterResult> ParseSemesterAsync(string? studentId, string cookie, string language = "zh");
     Task<SemesterItem> GetThisSemesterAsync(string cookie, string language = "zh", string? studentId = null);
@@ -68,13 +76,50 @@ public class ScoreService(
             TimeSpan.FromHours(1));
     }
 
+    public async Task<List<SemesterScores>> GetConfirmedScoresAsync(string studentId, string cookie, DateTime deadline)
+    {
+        var testAccount = testAccountResolver?.IsTestAccount(cookie: cookie, studentId: studentId) == true;
+        var semesters = (await ParseSemesterAsync(studentId, cookie)).Data.OfType<SemesterItem>().ToList();
+        if (semesters.Count == 0) throw new InvalidDataException("无法识别学期列表");
+
+        var ids = HttpContextStudentExtensions.ParseStudentIds(studentId).ToArray();
+        var result = new List<SemesterScores>();
+        foreach (var semester in semesters)
+        {
+            List<ScoreResponse> scores;
+            if (testAccount)
+            {
+                scores = await testDataProvider!.GetScoresAsync(semester.Value);
+            }
+            else
+            {
+                var key = CacheKeys.Scores(studentId, semester.Value);
+                // 普通查询会把抓取失败缓存成空列表，所以只信任非空的缓存。
+                var cached = await cacheService.GetAsync<List<ScoreResponse>>(key);
+                scores = cached is { Count: > 0 } ? cached : [];
+                if (scores.Count == 0)
+                {
+                    // 逐个请求，避免一次同步占满学校的请求额度。
+                    for (var index = 0; index < ids.Length; index++)
+                    {
+                        if (DateTime.UtcNow >= deadline) throw new TimeoutException("成绩尚未抓取完整");
+                        scores.AddRange(await GetScoreResponseWithIndex(ids[index], semester.Value, cookie, "zh", index, strict: true));
+                    }
+                    if (scores.Count > 0) await cacheService.SetAsync(key, scores, TimeSpan.FromHours(1));
+                }
+            }
+            if (scores.Count > 0) result.Add(new SemesterScores(semester.Text, scores));
+        }
+        return result;
+    }
+
     /// <summary>
     /// 获取成绩并标记是否为辅修
     /// </summary>
     private async Task<List<ScoreResponse>> GetScoreResponseWithIndex(string studentId, string semester, string cookie,
-        string language, int index)
+        string language, int index, bool strict = false)
     {
-        var scoreResponse = await GetScoreResponse(studentId, semester, cookie, language).ConfigureAwait(false);
+        var scoreResponse = await GetScoreResponse(studentId, semester, cookie, language, strict).ConfigureAwait(false);
         var scoreResponses = scoreResponse.ToList();
 
         // 非第一个学号的成绩标记为辅修
@@ -142,7 +187,7 @@ public class ScoreService(
     }
 
     private async Task<IEnumerable<ScoreResponse>> GetScoreResponse(string studentId, string semester, string cookie,
-        string language)
+        string language, bool strict)
     {
         // 判断是否为当前学期
         var thisSemester = await _rateLimitExecutor.ExecuteAsync(
@@ -174,7 +219,7 @@ public class ScoreService(
             }
         }
 
-        var crawledScores = await CrawlScores(studentId, semester, cookie, language).ConfigureAwait(false);
+        var crawledScores = await CrawlScores(studentId, semester, cookie, language, strict).ConfigureAwait(false);
         var scoresToSave = crawledScores.Select(score =>
         {
             // 为每个成绩项生成唯一键值
@@ -206,7 +251,7 @@ public class ScoreService(
     }
 
     private async Task<List<ScoreResponse>> CrawlScores(string studentId, string semester, string cookie,
-        string language)
+        string language, bool strict)
     {
         using var client = httpClientFactory.CreateClient();
         client.ConfigureForEduSystem(cookie, HttpTimeouts.EduSystem);
@@ -221,7 +266,7 @@ public class ScoreService(
             if (!response.IsSuccessStatusCode)
             {
                 logger.LogWarning("获取成绩数据失败，HTTP状态码: {StatusCode}", response.StatusCode);
-                return [];
+                return strict ? throw new HttpRequestException($"获取成绩数据失败，状态码: {response.StatusCode}") : [];
             }
 
             var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
@@ -231,7 +276,8 @@ public class ScoreService(
             if (content.StartsWith('<'))
             {
                 logger.LogWarning("获取成绩数据失败，返回了HTML内容而非JSON，可能Cookie已过期");
-                return content.Contains("登入页面") ? throw new Exceptions.UnAuthenticationError() : [];
+                if (content.Contains("登入页面")) throw new Exceptions.UnAuthenticationError();
+                return strict ? throw new InvalidDataException("成绩接口返回了网页") : [];
             }
 
             JObject json;
@@ -242,7 +288,13 @@ public class ScoreService(
             catch (JsonReaderException ex)
             {
                 logger.LogError(ex, "解析成绩JSON数据失败，原始内容: {Content}", content);
-                return [];
+                return strict ? throw new InvalidDataException("无法解析成绩数据", ex) : [];
+            }
+
+            if (strict)
+            {
+                if (json["semesterId2studentGrades"] is not JObject grades) throw new InvalidDataException("成绩数据缺少学期信息");
+                if (grades[semester] is not JArray) return [];
             }
 
             var list = (json["semesterId2studentGrades"]?[semester]!).Select(item =>

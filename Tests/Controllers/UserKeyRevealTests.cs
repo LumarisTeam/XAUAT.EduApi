@@ -23,14 +23,14 @@ public class UserKeyRevealTests
         factory.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => new EduContext(options));
         var keys = new UserAccessService(factory.Object, new ServiceConfiguration());
         var protection = new EphemeralDataProtectionProvider();
-        var issued = await keys.CreateOnce("owner", Guid.NewGuid().ToString("N"), "mcp", "pc", "courses:read", 90, protection.CreateProtector("user-key-creation-replay-v1"));
+        var issued = await keys.CreateOnce("owner", Guid.NewGuid().ToString("N"), "pc", "", "courses:read", 90, protection.CreateProtector("user-key-creation-replay-v1"));
         var ownerSession = await keys.Issue("owner", "session", "", "", TimeSpan.FromMinutes(10));
         var otherSession = await keys.Issue("other", "session", "", "", TimeSpan.FromMinutes(10));
         UserKeysController Controller(string token)
         {
             var context = new DefaultHttpContext();
             context.Request.Headers.Authorization = "Bearer " + token;
-            return new UserKeysController(keys, factory.Object, protection, Mock.Of<ICookieCodeService>(), Mock.Of<ITestAccountResolver>(), Mock.Of<ICourseService>(), Mock.Of<IExamService>(), null!, NullLogger<UserKeysController>.Instance)
+            return new UserKeysController(keys, factory.Object, protection, Mock.Of<ICookieCodeService>(), Mock.Of<ITestAccountResolver>(), null!, NullLogger<UserKeysController>.Instance)
             { ControllerContext = new ControllerContext { HttpContext = context } };
         }
         var controller = Controller(ownerSession.Token);
@@ -47,7 +47,7 @@ public class UserKeyRevealTests
         Assert.IsType<NotFoundResult>(await Controller(ownerSession.Token).Reveal("unknown"));
         Assert.IsType<UnauthorizedObjectResult>(await Controller(issued.Token!).Reveal(issued.Record.Id));
         Assert.IsType<UnauthorizedObjectResult>(await Controller("").Reveal(issued.Record.Id));
-        var legacy = await keys.Issue("owner", "cal", "old", "calendar:read", TimeSpan.FromDays(1));
+        var legacy = await keys.Issue("owner", "key", "old", "calendar:read", TimeSpan.FromDays(1));
         Assert.Equal(410, Assert.IsType<ObjectResult>(await Controller(ownerSession.Token).Reveal(legacy.Record.Id)).StatusCode);
         Assert.IsType<NotFoundResult>(await Controller(otherSession.Token).Restore(legacy.Record.Id, new UserKeysController.TokenRequest(legacy.Token)));
         Assert.IsType<BadRequestObjectResult>(await Controller(ownerSession.Token).Restore(legacy.Record.Id, new UserKeysController.TokenRequest("wrong")));

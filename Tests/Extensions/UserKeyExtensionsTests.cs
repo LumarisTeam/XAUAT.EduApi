@@ -182,8 +182,8 @@ public sealed class UserKeyExtensionsTests : IDisposable
         Assert.NotEqual(management, UserKeyExtensions.ManagementPartition(Context(bearer: "lum_session_b.secret")));
         var session = UserKeyExtensions.SessionPartition(Context(cookie: "SESSION=a"));
         Assert.NotEqual(session, UserKeyExtensions.SessionPartition(Context(cookie: "SESSION=b")));
-        var feed = UserKeyExtensions.FeedPartition(Context(token: "lum_cal_a.secret"));
-        Assert.NotEqual(feed, UserKeyExtensions.FeedPartition(Context(token: "lum_cal_b.secret")));
+        var feed = UserKeyExtensions.FeedPartition(Context(token: "lum_key_a.secret"));
+        Assert.NotEqual(feed, UserKeyExtensions.FeedPartition(Context(token: "lum_key_b.secret")));
 
         Assert.DoesNotContain("secret", management + feed);
         Assert.DoesNotContain("SESSION", session);

@@ -26,8 +26,8 @@ public class UserAccessCleanupService(IDbContextFactory<EduContext> factory, ILo
         var grace = now.AddMinutes(-15);
         // Personal key ciphertext is retained for owner access. Only transient
         // sessions, internal grants and data snapshots are expired here.
-        await db.UserAccessRecords.Where(k => k.ExpiresAt <= now && (k.Purpose == "session" || k.Purpose == "grant" || k.Purpose == "snapshot")).ExecuteDeleteAsync(stoppingToken);
+        await db.UserAccessRecords.Where(k => k.ExpiresAt <= now && (k.Kind == "session" || k.Kind == "grant" || k.Kind == "snapshot")).ExecuteDeleteAsync(stoppingToken);
         // CreatedAt is reset by every sync, so a snapshot refreshed for a pending key creation is kept.
-        await db.UserAccessRecords.Where(k => k.Purpose == "snapshot" && !db.UserAccessRecords.Any(a => a.Subject == k.Subject && (a.Purpose == "mcp" || a.Purpose == "cal") && a.ExpiresAt > now && a.RevokedAt == null) && k.CreatedAt < grace).ExecuteDeleteAsync(stoppingToken);
+        await db.UserAccessRecords.Where(k => k.Kind == "snapshot" && !db.UserAccessRecords.Any(a => a.Subject == k.Subject && a.Kind == "key" && a.ExpiresAt > now && a.RevokedAt == null && a.Scopes.Contains(k.Scopes)) && k.CreatedAt < grace).ExecuteDeleteAsync(stoppingToken);
     }
 }

@@ -39,7 +39,14 @@ public class UserAccessMigrationTests
         var secrets = await db.UserAccessRecords.ToDictionaryAsync(k => k.Id, k => k.ProtectedSecret);
         Assert.Equal("cipher", secrets["key"]);
         Assert.Equal("", secrets["plain"]);
-        Assert.Equal("", secrets["snap"]);
+        Assert.False(secrets.ContainsKey("snap"));
+        // 旧格式的密钥保留在列表中，但已经失效。
+        Assert.All(await db.UserAccessRecords.AsNoTracking().ToListAsync(), k =>
+        {
+            Assert.Equal("key", k.Kind);
+            Assert.Equal("", k.Purpose);
+            Assert.InRange(k.RevokedAt!.Value, DateTime.UtcNow.AddMinutes(-5), DateTime.UtcNow.AddMinutes(5));
+        });
     }
 
     [Fact]

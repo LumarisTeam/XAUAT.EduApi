@@ -26,7 +26,8 @@ namespace EduApi.Data.Migrations
             {
                 b.Property<string>("Id").IsRequired().HasColumnType("text");
                 b.Property<string>("Subject").IsRequired().HasColumnType("text");
-                b.Property<string>("Purpose").IsRequired().HasColumnType("text");
+                b.Property<string>("Kind").IsRequired().HasColumnType("text");
+                b.Property<string>("Purpose").IsRequired().ValueGeneratedOnAdd().HasColumnType("text").HasDefaultValue("");
                 b.Property<string>("Name").IsRequired().HasColumnType("text");
                 b.Property<string>("Scopes").IsRequired().HasColumnType("text");
                 b.Property<string>("Digest").IsRequired().HasColumnType("text");

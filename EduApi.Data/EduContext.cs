@@ -61,6 +61,7 @@ public class EduContext(DbContextOptions<EduContext> options) : DbContext(option
         });
 
         modelBuilder.Entity<UserAccessRecord>().Property(k => k.ProtectedSecret).HasDefaultValue("");
+        modelBuilder.Entity<UserAccessRecord>().Property(k => k.Purpose).HasDefaultValue("");
         base.OnModelCreating(modelBuilder);
     }
 }
