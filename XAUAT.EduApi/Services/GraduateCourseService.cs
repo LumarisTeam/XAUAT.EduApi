@@ -53,7 +53,8 @@ public sealed class GraduateCourseService(
         }
 
         return await cacheService.GetOrCreateAsync(
-            CacheKeys.GraduateCourses(studentId),
+            // 课表页只由会话决定，学号由调用方填写且无法核实，不能作为缓存键。
+            CacheKeys.GraduateCourses(HttpContextStudentExtensions.CreateCookieRateLimitIdentity(cookie)!),
             () => FetchAsync(studentId, cookie, cancellationToken),
             TimeSpan.FromHours(8),
             cancellationToken: cancellationToken);

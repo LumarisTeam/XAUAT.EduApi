@@ -330,9 +330,12 @@ public static class CacheKeys
     /// <b>必须与 <see cref="Courses"/> 分开</b>：同一个学号在本科生/研究生两个系统里
     /// 是两份不同的课表，共用键会让两种模式互相覆盖——而且不会报错，只会返回错系统数据。
     /// </para>
+    /// <para>
+    /// 键是会话摘要而不是学号：学号由调用方填写，用它作键会让人读到别人的课表。
+    /// </para>
     /// </summary>
-    public static string GraduateCourses(string studentId)
-        => $"{Prefix}:graduate_courses:{SafeEncode(studentId)}";
+    public static string GraduateCourses(string session)
+        => $"{Prefix}:graduate_courses:{SafeEncode(session)}";
 
     /// <summary>
     /// 生成电费余额缓存键

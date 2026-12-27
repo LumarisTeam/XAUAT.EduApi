@@ -3,11 +3,14 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using XAUAT.EduApi.Caching;
 using XAUAT.EduApi.Exceptions;
 using XAUAT.EduApi.Extensions;
 using XAUAT.EduApi.Filters;
 using XAUAT.EduApi.Interfaces;
+using XAUAT.EduApi.Localization;
 using XAUAT.EduApi.Services;
 
 namespace XAUAT.EduApi.Tests.Filters;
@@ -19,7 +22,7 @@ public class EduCrawlerRateLimitFilterTests
     {
         var state = new StudentRateLimitState();
         state.MarkRateLimited(HttpContextStudentExtensions.CreateRateLimitStateKeys(["20230001"]).Single());
-        var filter = new EduCrawlerRateLimitFilter(state, Mock.Of<ICookieCodeService>());
+        var filter = Filter(state, Mock.Of<ICookieCodeService>());
         var context = BuildContext(
             controller: new object(),
             arguments: new Dictionary<string, object?> { ["studentId"] = "20230001" });
@@ -36,7 +39,7 @@ public class EduCrawlerRateLimitFilterTests
         state.MarkRateLimited(HttpContextStudentExtensions.CreateRateLimitStateKeys(["20230001"]).Single());
         var cookieCodeService = new Mock<ICookieCodeService>();
         cookieCodeService.Setup(x => x.GetCode("test-cookie")).ReturnsAsync("20230001");
-        var filter = new EduCrawlerRateLimitFilter(state, cookieCodeService.Object);
+        var filter = Filter(state, cookieCodeService.Object);
         var context = BuildContext(controller: new object());
         context.HttpContext.Request.Path = "/score";
         context.HttpContext.Request.Headers["xauat"] = "test-cookie";
@@ -51,7 +54,7 @@ public class EduCrawlerRateLimitFilterTests
         var cookieCodeService = new Mock<ICookieCodeService>();
         cookieCodeService.Setup(x => x.GetCode(It.IsAny<string>()))
             .ThrowsAsync(new InvalidOperationException("parse failed"));
-        var filter = new EduCrawlerRateLimitFilter(new StudentRateLimitState(), cookieCodeService.Object);
+        var filter = Filter(new StudentRateLimitState(), cookieCodeService.Object);
         var context = BuildContext(controller: new object());
         context.HttpContext.Request.Path = "/score";
         context.HttpContext.Request.Headers["xauat"] = "test-cookie";
@@ -82,7 +85,7 @@ public class EduCrawlerRateLimitFilterTests
         cookieCodeService.Setup(x => x.GetCode(cookie))
             .ThrowsAsync(new InvalidOperationException("parse failed"));
 
-        var filter = new EduCrawlerRateLimitFilter(state, cookieCodeService.Object);
+        var filter = Filter(state, cookieCodeService.Object);
         var context = BuildContext(controller: new object());
         context.HttpContext.Request.Path = "/score";
         context.HttpContext.Request.Headers["xauat"] = cookie;
@@ -108,7 +111,7 @@ public class EduCrawlerRateLimitFilterTests
         var cookieCodeService = new Mock<ICookieCodeService>();
         cookieCodeService.Setup(x => x.GetCode(cookie)).ReturnsAsync("20230001");
 
-        var filter = new EduCrawlerRateLimitFilter(state, cookieCodeService.Object);
+        var filter = Filter(state, cookieCodeService.Object);
         var context = BuildContext(controller: new object());
         context.HttpContext.Request.Path = "/course";
         context.HttpContext.Request.Headers["xauat"] = cookie;
@@ -123,7 +126,7 @@ public class EduCrawlerRateLimitFilterTests
         const string cookie = "test-cookie";
         var cookieCodeService = new Mock<ICookieCodeService>();
         cookieCodeService.Setup(x => x.GetCode(cookie)).ThrowsAsync(new RateLimitException());
-        var filter = new EduCrawlerRateLimitFilter(new StudentRateLimitState(), cookieCodeService.Object);
+        var filter = Filter(new StudentRateLimitState(), cookieCodeService.Object);
 
         foreach (var path in new[] { "/v1/info/completion", "/v1/score/thissemester" })
         {
@@ -152,6 +155,10 @@ public class EduCrawlerRateLimitFilterTests
         progress.Headers["xauat"] = "session-b";
         Assert.NotEqual(scores.CreateRequestRateLimitPartitionKey(), progress.CreateRequestRateLimitPartitionKey());
     }
+
+    private static EduCrawlerRateLimitFilter Filter(IStudentRateLimitState state, ICookieCodeService identity) => new(
+        state, identity, new StudentOwnershipVerifier(identity, Mock.Of<ICacheService>(), Mock.Of<ITestAccountResolver>()),
+        Mock.Of<ILanguageResolver>(), Mock.Of<IApiMessageLocalizer>(), NullLogger<EduCrawlerRateLimitFilter>.Instance);
 
     private static ActionExecutingContext BuildContext(object controller, Dictionary<string, object?>? arguments = null)
     {

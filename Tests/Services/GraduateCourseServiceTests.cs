@@ -70,7 +70,6 @@ public class GraduateCourseServiceTests
         var service = CreateService();
         var result = await service.GetCoursesAsync("20240001", "JSESSIONID=abc");
 
-        Assert.Equal(CacheKeys.GraduateCourses("20240001"), capturedKey);
         // gmis 每条响应都带非法头名 SELINUX=Server，只有挂了 ProtocolFallbackHandler 的
         // UnifiedAuthClient 能读进来——换成默认客户端会静默变成"网络连接错误"
         _httpClientFactory.Verify(x => x.CreateClient(UnifiedSsoClient.ClientName), Times.Once);
@@ -82,6 +81,14 @@ public class GraduateCourseServiceTests
         Assert.Equal(1, course.Weekday);
         Assert.Equal(1, course.StartUnit);
         Assert.Equal("南山书院303", course.Room);
+
+        // 键只取决于会话：换一个学号仍是自己的课表，换一个会话则读不到别人的缓存。
+        var sessionKey = capturedKey;
+        Assert.DoesNotContain("20240001", sessionKey);
+        await service.GetCoursesAsync("20249999", "JSESSIONID=abc");
+        Assert.Equal(sessionKey, capturedKey);
+        await service.GetCoursesAsync("20240001", "JSESSIONID=other");
+        Assert.NotEqual(sessionKey, capturedKey);
     }
 
     [Fact]

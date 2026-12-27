@@ -196,6 +196,7 @@ public static class ServiceCollectionExtensions
             services.AddSingleton<IScheduleTimeService, ScheduleTimeService>();
             services.AddSingleton<IStudentRateLimitState, StudentRateLimitState>();
             services.AddScoped<IStudentRateLimitExecutor, StudentRateLimitExecutor>();
+            services.AddScoped<StudentOwnershipVerifier>();
             services.AddScoped<EduCrawlerRateLimitFilter>();
             services.AddSingleton<IScorePersistenceQueue, ChannelScorePersistenceQueue>();
             services.AddHostedService<ScorePersistenceBackgroundService>();
