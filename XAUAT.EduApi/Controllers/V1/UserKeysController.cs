@@ -29,7 +29,7 @@ public class UserKeysController(UserAccessService keys, IDbContextFactory<EduCon
     }
     IActionResult ServiceUnauthorized()
     {
-        logger.LogWarning("内部接口的服务凭据无效，请核对本服务的 LUMINOUS_INTERNAL_TOKEN 与 Luminous 的 LUMINOUS_SCHOOL_TOKENS 中本校的值: {Path}", Request.Path);
+        logger.LogWarning("内部接口的服务凭据无效，请核对本服务的 LUMINOUS_INTERNAL_TOKEN 与 Luminous 中保存的本校服务凭据: {Path}", Request.Path);
         return StatusCode(403, new { error = "service_unauthorized" });
     }
     // School rate limits keep the shared 429 response written by the error middleware.

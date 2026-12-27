@@ -98,7 +98,7 @@ if [[ ! -f .env ]]; then
   SQL=                                                # 留空 = SQLite；生产建议填 PostgreSQL
   REDIS=                                              # 留空 = 不启用 Redis
   SCHOOL_CODE=XAUAT                                   # 本校在 Luminous 学校表中的代码
-  LUMINOUS_INTERNAL_TOKEN=                            # 至少 32 个字符，与 Luminous 的 LUMINOUS_SCHOOL_TOKENS 中本校的值相同；缺失时 MCP 用户密钥不可用
+  LUMINOUS_INTERNAL_TOKEN=                            # 至少 32 个字符，与 Luminous 中保存的本校服务凭据相同；缺失时 MCP 用户密钥不可用
 
 用户密钥的密钥环目录 USER_KEYS_DATA_PROTECTION_PATH 已在 compose 里固定为 /app/user-keys，
 存放在命名卷 user-key-ring 中，请与数据库分开备份。
