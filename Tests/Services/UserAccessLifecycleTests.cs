@@ -38,6 +38,30 @@ public class UserAccessLifecycleTests
     }
 
     [Fact]
+    public async Task Should_store_school_cookie_encrypted_and_drop_it_without_active_keys()
+    {
+        using var factory = await SqliteContextFactory.CreateAsync();
+        var service = new UserAccessService(factory, new ServiceConfiguration());
+        var protector = new EphemeralDataProtectionProvider().CreateProtector("school-cookie");
+        await service.SaveSchoolCookie("a", "SESSION=secret", protector, Month);
+
+        var record = Assert.Single(await Records(factory));
+        Assert.Equal(UserAccessService.SchoolCookieKind, record.Kind);
+        Assert.DoesNotContain("secret", record.ProtectedSecret);
+        Assert.Equal("SESSION=secret", await service.ReadSchoolCookie("a", protector));
+        Assert.Null(await service.ReadSchoolCookie("b", protector));
+        Assert.Null(await service.ReadSchoolCookie("a", new EphemeralDataProtectionProvider().CreateProtector("other")));
+
+        await new UserAccessCleanupService(factory, NullLogger<UserAccessCleanupService>.Instance).CleanAsync(CancellationToken.None);
+        Assert.Empty(await Records(factory));
+
+        await service.SaveSchoolCookie("a", "SESSION=secret", protector, Month);
+        await service.Issue("a", "key", "pc", "courses:read", TimeSpan.FromDays(1));
+        await new UserAccessCleanupService(factory, NullLogger<UserAccessCleanupService>.Instance).CleanAsync(CancellationToken.None);
+        Assert.Equal("SESSION=secret", await service.ReadSchoolCookie("a", protector));
+    }
+
+    [Fact]
     public async Task Should_replace_snapshot_in_place_and_write_it_again_after_deletion()
     {
         using var factory = await SqliteContextFactory.CreateAsync();

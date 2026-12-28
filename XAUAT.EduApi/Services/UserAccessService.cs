@@ -170,6 +170,62 @@ public class UserAccessService(IDbContextFactory<EduContext> factory, ServiceCon
         await db.UserAccessRecords.Where(k => k.Subject == subject && k.Kind == "snapshot" && !db.UserAccessRecords.Any(a =>
                 a.Subject == subject && a.Kind == "key" && a.RevokedAt == null && a.ExpiresAt > now && a.Scopes.Contains(k.Scopes)))
             .ExecuteDeleteAsync();
+        await db.UserAccessRecords.Where(k => k.Subject == subject && k.Kind == "cookie" && !db.UserAccessRecords.Any(a =>
+                a.Subject == subject && a.Kind == "key" && a.RevokedAt == null && a.ExpiresAt > now))
+            .ExecuteDeleteAsync();
+    }
+
+    public const string SchoolCookieKind = "cookie";
+    private static string SchoolCookieId(string subject) => Digest($"{subject}|school-cookie");
+
+    /// <summary>Encrypted copy of the latest school cookie verified by this service.</summary>
+    /// <remarks>
+    /// Live MCP and calendar reads reuse it so no manual data sync is needed. It is
+    /// encrypted with the user-key key ring and never returned to clients.
+    /// </remarks>
+    public async Task SaveSchoolCookie(string subject, string cookie, IDataProtector protector, TimeSpan ttl)
+    {
+        var id = SchoolCookieId(subject);
+        var now = DateTime.UtcNow;
+        var protectedCookie = protector.Protect(cookie);
+        await using var db = await factory.CreateDbContextAsync();
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "UserAccessRecords"
+               ("Id", "Subject", "Kind", "Name", "Scopes", "Digest", "ParentId", "ProtectedSecret", "Payload", "CreatedAt", "ExpiresAt")
+            VALUES ({id}, {subject}, {SchoolCookieKind}, '', '', '', '', {protectedCookie}, '', {now}, {now.Add(ttl)})
+            ON CONFLICT ("Id") DO UPDATE SET
+                "ProtectedSecret" = excluded."ProtectedSecret", "CreatedAt" = excluded."CreatedAt", "ExpiresAt" = excluded."ExpiresAt"
+            """);
+    }
+
+    public async Task<string?> ReadSchoolCookie(string subject, IDataProtector protector)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var record = await db.UserAccessRecords.FindAsync(SchoolCookieId(subject));
+        if (record == null || record.Kind != SchoolCookieKind || record.ExpiresAt <= DateTime.UtcNow ||
+            string.IsNullOrEmpty(record.ProtectedSecret)) return null;
+        try
+        {
+            return protector.Unprotect(record.ProtectedSecret);
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static string? StudentIdsOf(string subject)
+    {
+        if (subject.StartsWith(StudentSubjectPrefix, StringComparison.Ordinal))
+            return subject[StudentSubjectPrefix.Length..];
+        const string testPrefix = "xauat:test:";
+        return subject.StartsWith(testPrefix, StringComparison.Ordinal)
+            ? subject[testPrefix.Length..]
+            : null;
     }
 
     public async Task<string?> ReadSnapshot(string subject, string scope)

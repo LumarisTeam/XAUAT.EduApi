@@ -92,10 +92,44 @@ public class UserDataSyncService(
         Exams = source.Exams.Select(e => new ExamInfo { Name = e.Name, Time = e.Time, Location = e.Location }).ToList()
     };
 
-    /// <summary>读取快照中密钥有权看到的部分。没有可用快照时返回 null。</summary>
-    public async Task<object?> ReadAsync(string subject, UserDataScope scope, UserAccessRecord key)
+    /// <summary>用已验证的教务 Cookie 实时读取一项数据，并刷新供失败时回退的快照。</summary>
+    private async Task<string?> LivePayloadAsync(string subject, string scope, string cookie)
     {
-        var payload = await keys.ReadSnapshot(subject, scope.Scope);
+        var student = UserAccessService.StudentIdsOf(subject);
+        if (string.IsNullOrWhiteSpace(student)) return null;
+        var payload = scope switch
+        {
+            UserDataScopes.Courses => Snapshot(await courses.GetCoursesAsync(student, cookie)),
+            UserDataScopes.Exams => Snapshot(await exams.GetConfirmedExamArrangementsAsync(cookie, student)),
+            UserDataScopes.Program => Snapshot(await programs.GetConfirmedTrainProgramAsync(cookie, student)),
+            UserDataScopes.Progress => Snapshot(await programs.GetModules(cookie, student.Split(','), null, allowCached: false)),
+            UserDataScopes.Scores => Snapshot(await scores.GetConfirmedScoresAsync(student, cookie, DateTime.UtcNow + Budget)),
+            _ => throw new ArgumentOutOfRangeException(nameof(scope), scope, "没有对应的实时数据")
+        };
+        await keys.SaveSnapshot(subject, scope, payload, SnapshotLifetime);
+        return payload;
+    }
+
+    /// <summary>
+    /// 读取密钥有权看到的部分。优先用保存的教务 Cookie 实时获取；教务会话失效或上游失败时
+    /// 回退到最近一次快照。没有可用数据时返回 null。
+    /// </summary>
+    public async Task<object?> ReadAsync(
+        string subject, UserDataScope scope, UserAccessRecord key, string? cookie = null)
+    {
+        string? payload = null;
+        if (!string.IsNullOrEmpty(cookie))
+        {
+            try
+            {
+                payload = await LivePayloadAsync(subject, scope.Scope, cookie);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning("实时读取数据失败，回退到已保存数据: {Scope} ({Error})", scope.Scope, ex.GetType().Name);
+            }
+        }
+        payload ??= await keys.ReadSnapshot(subject, scope.Scope);
         if (payload == null) return null;
         switch (scope.Scope)
         {
@@ -111,8 +145,28 @@ public class UserDataSyncService(
         }
     }
 
-    public async Task<byte[]?> ReadCalendarAsync(string subject)
+    public async Task<byte[]?> ReadCalendarAsync(string subject, string? cookie = null)
     {
+        if (!string.IsNullOrEmpty(cookie))
+        {
+            try
+            {
+                var student = UserAccessService.StudentIdsOf(subject);
+                if (!string.IsNullOrWhiteSpace(student))
+                {
+                    var coursesTask = courses.GetCoursesAsync(student, cookie);
+                    var examsTask = exams.GetConfirmedExamArrangementsAsync(cookie, student);
+                    await Task.WhenAll(coursesTask, examsTask);
+                    var live = calendar.Render(await coursesTask, WithoutSeats(await examsTask), null);
+                    await keys.SaveSnapshot(subject, UserDataScopes.Calendar, Snapshot(live), SnapshotLifetime);
+                    return live;
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning("实时生成日历失败，回退到已保存数据 ({Error})", ex.GetType().Name);
+            }
+        }
         var payload = await keys.ReadSnapshot(subject, UserDataScopes.Calendar);
         return payload == null ? null : JsonSerializer.Deserialize<SnapshotData<byte[]>>(payload, Json)!.Data;
     }

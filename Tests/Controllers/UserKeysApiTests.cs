@@ -186,6 +186,26 @@ public sealed class UserKeysApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Should_read_live_data_without_updating_shared_data()
+    {
+        var session = await OpenSession("c", "111222");
+        await Sync(session, "c", "courses:read");
+        var key = await CreateKey(session, "courses:read");
+        var grant = await Grant(key.Token);
+        _courses.Setup(x => x.GetCoursesAsync("111222", "c", It.IsAny<string>()))
+            .ReturnsAsync([new CourseActivity { CourseName = "实时课程" }]);
+
+        var live = await ReadData(grant, "courses");
+
+        Assert.Equal(HttpStatusCode.OK, live.Status);
+        Assert.Equal("实时课程", live.Body.GetProperty("data")[0].GetProperty("courseName").GetString());
+        await using var db = _factory.CreateDbContext();
+        var snapshot = await db.UserAccessRecords.SingleAsync(k => k.Kind == "snapshot" && k.Scopes == "courses:read");
+        using var payload = JsonDocument.Parse(snapshot.Payload);
+        Assert.Equal("实时课程", payload.RootElement.GetProperty("data")[0].GetProperty("courseName").GetString());
+    }
+
+    [Fact]
     public async Task Should_return_only_fields_covered_by_the_selected_scopes()
     {
         var module = new ProgramModule
@@ -194,7 +214,7 @@ public sealed class UserKeysApiTests : IAsyncLifetime
             Children = [new ProgramModule { Name = "数学", Courses = [Course("内")] }]
         };
         static ModuleCourse Course(string name) => new(name, null, 3, true, [], "95", "4.5", "PASSED", null, null);
-        _programs.Setup(x => x.GetModules(It.IsAny<string>(), It.IsAny<IReadOnlyCollection<string>>(), null, true)).ReturnsAsync([module]);
+        _programs.Setup(x => x.GetModules(It.IsAny<string>(), It.IsAny<IReadOnlyCollection<string>>(), null, It.IsAny<bool>())).ReturnsAsync([module]);
         _programs.Setup(x => x.GetConfirmedTrainProgramAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync([new PlanCourse { Name = "线性代数" }]);
         _scores.Setup(x => x.GetConfirmedScoresAsync("111222", "c", It.IsAny<DateTime>()))
             .ReturnsAsync([new SemesterScores("2026-2027-1", [new ScoreResponse { Name = "高等数学", Grade = "95", UserId = "111222" }])]);
@@ -242,8 +262,7 @@ public sealed class UserKeysApiTests : IAsyncLifetime
         var widened = await Patch(new { name = " 笔记本 ", purpose = "", scopes = new[] { "exams:read", "courses:read" } });
         Assert.Equal("笔记本", widened.Body.GetProperty("name").GetString());
         Assert.Equal("", widened.Body.GetProperty("purpose").GetString());
-        AssertError(HttpStatusCode.Conflict, "sync_required", await ReadData(await Grant(key.Token), "exams"));
-        await Sync(session, "c");
+        // 新增权限后即可实时读取，不需要先更新共享数据。
         Assert.Equal(HttpStatusCode.OK, (await ReadData(await Grant(key.Token), "exams")).Status);
 
         var other = await OpenSession("d", "999");
@@ -338,19 +357,19 @@ public sealed class UserKeysApiTests : IAsyncLifetime
             Assert.True(commands == _factory.Commands.Count, $"{method} {path}: {string.Join("\n", _factory.Commands)}");
         }
 
-        await Expect(4, HttpMethod.Post, "/v1/me/sync", new { cookie = "c", scopes = new[] { "courses:read", "exams:read" } });
+        await Expect(5, HttpMethod.Post, "/v1/me/sync", new { cookie = "c", scopes = new[] { "courses:read", "exams:read" } });
         await Expect(3, HttpMethod.Post, "/v1/me/keys", NewKey("courses:read", "exams:read"));
         var key = await CreateKey(session, "courses:read", "exams:read");
-        await Expect(2, HttpMethod.Post, "/v1/me/keys/session", new { cookie = "c", overview = true });
+        await Expect(3, HttpMethod.Post, "/v1/me/keys/session", new { cookie = "c", overview = true });
         Assert.DoesNotContain(_factory.Commands, sql => sql.StartsWith("SELECT") && sql.Contains("Payload"));
         await Expect(1, HttpMethod.Get, "/v1/me/keys");
         await Expect(1, HttpMethod.Get, "/v1/me/keys?overview=true");
         await Expect(1, HttpMethod.Get, "/v1/me/sync");
         await Expect(1, HttpMethod.Get, "/v1/me/keys/scopes");
         await Expect(1, HttpMethod.Post, $"/v1/me/keys/{key.Id}/reveal");
-        await Expect(4, HttpMethod.Post, "/v1/me/sync", new { cookie = "c" });
+        await Expect(5, HttpMethod.Post, "/v1/me/sync", new { cookie = "c" });
         await Expect(3, HttpMethod.Patch, $"/v1/me/keys/{key.Id}", new { name = "笔记本" });
-        await Expect(3, HttpMethod.Delete, $"/v1/me/keys/{key.Id}");
+        await Expect(4, HttpMethod.Delete, $"/v1/me/keys/{key.Id}");
     }
 
     [Fact]
@@ -447,6 +466,10 @@ public sealed class UserKeysApiTests : IAsyncLifetime
         var grant = await Grant((await CreateKey(session, "courses:read")).Token);
         await using (var db = _factory.CreateDbContext())
             await db.UserAccessRecords.Where(k => k.Kind == "snapshot").ExecuteDeleteAsync();
+        // 有保存的教务会话时，没有快照也可以实时读取。
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Get, "/v1/internal/me/courses", bearer: grant, service: ServiceToken)).Status);
+        await using (var db = _factory.CreateDbContext())
+            await db.UserAccessRecords.Where(k => k.Kind == "cookie" || k.Kind == "snapshot").ExecuteDeleteAsync();
         AssertError(HttpStatusCode.Conflict, "sync_required", await Send(HttpMethod.Get, "/v1/internal/me/courses", bearer: grant, service: ServiceToken));
     }
 
@@ -528,8 +551,8 @@ public sealed class UserKeysApiTests : IAsyncLifetime
         var second = await OpenSession("c2", "333444,111222");
 
         Assert.Equal(key.Id, (await Send(HttpMethod.Get, "/v1/me/keys", bearer: second)).Body[0].GetProperty("id").GetString());
-        var feed = await _http.GetAsync("/v1/calendar/feed.ics?token=" + key.Token);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, feed.StatusCode);
+        // 新会话已保存新的教务 Cookie，日历可以直接实时读取。
+        Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync("/v1/calendar/feed.ics?token=" + key.Token)).StatusCode);
         AssertError(HttpStatusCode.Unauthorized, "management_session_expired", await Send(HttpMethod.Post, "/v1/me/sync", new { cookie = "c1" }, second));
         await Sync(second, "c2");
         Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync("/v1/calendar/feed.ics?token=" + key.Token)).StatusCode);

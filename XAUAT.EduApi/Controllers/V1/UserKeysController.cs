@@ -16,6 +16,9 @@ public class UserKeysController(UserAccessService keys,
     [FromKeyedServices(UserKeyProtectionProvider.ServiceKey)] IDataProtectionProvider protection, ICookieCodeService identity, ITestAccountResolver testAccounts,
     UserDataSyncService data, ILogger<UserKeysController> logger) : ControllerBase
 {
+    const string SchoolCookiePurpose = "user-key-school-cookie-v1";
+    static readonly TimeSpan SchoolCookieLifetime = TimeSpan.FromDays(30);
+    IDataProtector SchoolCookieProtector() => protection.CreateProtector(SchoolCookiePurpose);
     string Bearer => Request.GetBearerToken();
     IActionResult ManagementSessionExpired() => Unauthorized(new { error = "management_session_expired" });
     IActionResult SchoolSessionExpired() => Unauthorized(new { error = "school_session_expired" });
@@ -106,6 +109,7 @@ public class UserKeysController(UserAccessService keys,
         if (account == null) return SchoolSessionExpired();
         var (moved, records) = await keys.OpenAccount(account.Subject, input.Overview);
         if (moved > 0) logger.LogInformation("账号的学籍集合已变化，{Count} 个用户密钥转到新的主体", moved);
+        await keys.SaveSchoolCookie(account.Subject, input.Cookie!, SchoolCookieProtector(), SchoolCookieLifetime);
         var issued = await keys.Issue(account.Subject, "session", "", "", TimeSpan.FromMinutes(10));
         if (!input.Overview) return Ok(new { token = issued.Token, subject = account.Subject, expiresAt = issued.Record.ExpiresAt });
         return Ok(new
@@ -241,6 +245,7 @@ public class UserKeysController(UserAccessService keys,
         if (account == null) return SchoolSessionExpired();
         // Another account, or the same one with a changed ID set: both need a new management session.
         if (session.Subject != account.Subject) return ManagementSessionExpired();
+        await keys.SaveSchoolCookie(session.Subject, input.Cookie!, SchoolCookieProtector(), SchoolCookieLifetime);
         var scopes = await keys.ActiveScopes(session.Subject);
         if (input.Only != null) scopes.IntersectWith(input.Only);
         scopes.UnionWith(input.Scopes ?? []);
@@ -268,7 +273,8 @@ public class UserKeysController(UserAccessService keys,
         Response.Headers.CacheControl = "no-store";
         var key = await keys.Validate(token, "key");
         if (key == null || !UserAccessService.HasScope(key, UserDataScopes.Calendar)) return Unauthorized();
-        var ics = await data.ReadCalendarAsync(key.Subject);
+        var cookie = await keys.ReadSchoolCookie(key.Subject, SchoolCookieProtector());
+        var ics = await data.ReadCalendarAsync(key.Subject, cookie);
         if (ics == null) { Response.Headers.RetryAfter = "3600"; return StatusCode(503); }
         return File(ics, "text/calendar; charset=utf-8");
     }
@@ -292,7 +298,8 @@ public class UserKeysController(UserAccessService keys,
         if (key == null) return Unauthorized(new { error = "invalid_grant" });
         var scope = UserDataScopes.All.FirstOrDefault(s => s.Resource == resource && !s.Exclusive);
         if (scope == null || !UserAccessService.HasScope(key, scope.Scope)) return StatusCode(403, new { error = "insufficient_scope" });
-        var result = await data.ReadAsync(key.Subject, scope, key);
+        var cookie = await keys.ReadSchoolCookie(key.Subject, SchoolCookieProtector());
+        var result = await data.ReadAsync(key.Subject, scope, key, cookie);
         return result == null ? Conflict(new { error = "sync_required" }) : Ok(result);
     }
 }
