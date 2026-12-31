@@ -24,7 +24,8 @@ volumes:
   user-key-ring:
 
 networks:
-  # 与 XAUAT.PaymentAPI 共用，让 .env 里的 PAYMENT_API_BASE_URL
+  # 与 xauat-data-ai 和 XAUAT.PaymentAPI 共用。助手回调固定访问 xauat-eduapi:8080。
+  # 让 .env 里的 PAYMENT_API_BASE_URL
   # （http://xauat-paymentapi:8080）能解析到支付容器。
   # （登录不再需要外部服务：EduApi 自己做 CAS 握手，见 XAUAT.EduApi/Login/。）
   # 首次部署前需在宿主机上创建一次：docker network create xauat-net

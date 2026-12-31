@@ -243,3 +243,22 @@ React Native `@react-native-cookies/cookies`），并按当前落地页 URL 读�
 ## 许可证
 
 本项目采用 MIT 许可证，详情请查看 [LICENSE](LICENSE) 文件。
+
+### 校园助手部署
+
+助手默认关闭。同机部署时，在现有 deploy/.env 中增加以下配置，替换两个密钥占位符。
+
+```dotenv
+Assistant__Enabled=false
+Assistant__Undergraduate=false
+Assistant__AllowInternalHttp=true
+Assistant__ChatUrl=http://xauat-data-ai:8080/v1/chat
+Assistant__ChatKey=<与 CHAT_SERVICE_KEY 一致>
+Assistant__CallbackKey=<与 CALLBACK_SERVICE_KEY 一致>
+```
+
+Go 侧设置 `APP_MODE=live`、`ALLOW_INTERNAL_HTTP=true` 和 `EDU_EXAMS_URL=http://xauat-eduapi:8080/v1/internal/assistant/exams`。双方部署脚本默认复用或创建 `xauat-net`，自定义 NETWORK_NAME 时需一致。容器通过别名直连 8080，不经过宿主机端口。此模式不需要内部证书。HTTP 不加密授权和考试数据，只适用于可信同机网络。跨主机时关闭两端 HTTP 开关，改用 HTTPS 地址并为 Go 配置 TLS。未配置开关时保留原有 HTTPS 模式。
+
+通过密钥管理为 `Assistant__ChatKey` 和 `Assistant__CallbackKey` 分别注入不同的随机密钥，对应 Go 的 `CHAT_SERVICE_KEY` 与 `CALLBACK_SERVICE_KEY`。每个副本与 Go 一对一部署，EDU_EXAMS_URL 必须回到同一 EduApi 实例。Grant 和教务会话只在发起实例内存中保留，断开、到期或进程重启后不能重用。
+
+网关只公开 POST /v1/assistant/chat，禁用缓冲、重试、正文和认证头日志，超时大于 27 秒。GET /v1/internal/assistant/exams 只允许配对服务经内网访问。网关拒绝 /v1/internal/assistant/，并用防火墙限制宿主机映射端口，防止绕过网关。上游代理应保留可信来源 IP，聊天限额为每来源每分钟 20 次、每实例并发 16。设置 Assistant__Enabled=true 后可匿名查百科。本科两账号交叉验收通过后才允许 Assistant__Undergraduate=true。研究生系统未接入考试。出现异常先将本科开关关闭，严重时关闭总开关并重启以清理在途授权，同时关闭 Luminous 学校入口。重新验证双方凭据和两账号隔离后恢复。

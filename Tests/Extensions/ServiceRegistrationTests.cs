@@ -267,6 +267,8 @@ public class ServiceRegistrationTests
         services.AddSingleton(Mock.Of<IHostEnvironment>());
         services.AddSingleton(Mock.Of<ILogStore>());
 
+        services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
         services.AddAllServices(new ServiceConfiguration
         {
             // 支付那段缺了会直接抛

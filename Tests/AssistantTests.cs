@@ -1,0 +1,51 @@
+using System.IO.Pipelines;
+using System.Text;
+using System.Text.Json;
+using XAUAT.EduApi.Controllers.V1;
+using XAUAT.EduApi.Services;
+
+namespace XAUAT.EduApi.Tests;
+
+public class AssistantTests
+{
+    [Fact]
+    public void Grant_IsSingleUseAndRequestBound()
+    {
+        var registry = new AssistantGrants();
+        using var request = new CancellationTokenSource();
+        var a = new AssistantGrants.Session("fixture-a", "1", "worker", request.Token);
+        var b = new AssistantGrants.Session("fixture-b", "2", "worker", request.Token);
+        var first = registry.Issue(a);
+        var second = registry.Issue(b);
+        Assert.Same(b, registry.Consume(second, "worker"));
+        Assert.Null(registry.Consume(second, "worker"));
+        Assert.Same(a, registry.Consume(first, "worker"));
+        Assert.Null(registry.Consume(registry.Issue(a), "another"));
+        Assert.Null(registry.Consume(registry.Issue(new("fixture", "3", "worker", default)
+            { Expires = DateTimeOffset.UtcNow.AddSeconds(-1) }), "worker"));
+        request.Cancel();
+        Assert.Null(registry.Consume(registry.Issue(a), "worker"));
+    }
+
+    [Theory]
+    [InlineData("""{"message":"考试","studentId":"1"}""")]
+    [InlineData("""{"message":"考试","context":{"wikiTopic":""}}""")]
+    [InlineData("""{"message":" "}""")]
+    public void InvalidBody_IsRejected(string body) =>
+        Assert.Throws<JsonException>(() => AssistantController.Payload(Encoding.UTF8.GetBytes(body)));
+
+    [Fact]
+    public async Task Proxy_FlushesBeforeCompletionAndStopsOnCancellation()
+    {
+        var upstream = new Pipe();
+        var downstream = new Pipe();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var task = AssistantController.Forward(upstream.Reader.AsStream(), downstream.Writer.AsStream(), deadline.Token);
+        await upstream.Writer.WriteAsync("event: text\n\n"u8.ToArray());
+        var first = await downstream.Reader.ReadAsync(deadline.Token);
+        Assert.Equal(13, first.Buffer.Length);
+        Assert.False(task.IsCompleted);
+        deadline.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+    }
+}

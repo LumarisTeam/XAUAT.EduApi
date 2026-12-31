@@ -137,6 +137,15 @@ public static class ServiceCollectionExtensions
                 client.DefaultRequestHeaders.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
                 client.DefaultRequestHeaders.TryAddWithoutValidation("lang", "zh");
             }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+            services.AddSingleton<AssistantGrants>();
+            services.AddHttpClient("AssistantChat").RemoveAllLoggers()
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+                {
+                    UseCookies = false, AllowAutoRedirect = false, UseProxy = false
+                });
+            services.AddHttpClient("AssistantSchool").RemoveAllLoggers()
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false });
+
             services.AddScoped<IExamService, ExamService>();
             services.AddScoped<IProgramService, ProgramService>();
             services.AddScoped<IInfoService, InfoService>();
@@ -352,6 +361,12 @@ public static class ServiceCollectionExtensions
                 options.OnRejected = async (context, cancellationToken) =>
                 {
                     var httpContext = context.HttpContext;
+                    if (httpContext.Request.Path == "/v1/assistant/chat")
+                    {
+                        httpContext.Response.Headers.RetryAfter = "60";
+                        await httpContext.Response.WriteAsJsonAsync(new { code = "busy" }, cancellationToken);
+                        return;
+                    }
                     var languageResolver = httpContext.RequestServices.GetRequiredService<ILanguageResolver>();
                     var messageLocalizer = httpContext.RequestServices.GetRequiredService<IApiMessageLocalizer>();
                     var language = languageResolver.Resolve(httpContext);
@@ -368,6 +383,15 @@ public static class ServiceCollectionExtensions
 
                     await httpContext.Response.WriteAsJsonAsync(response, cancellationToken);
                 };
+
+                options.AddPolicy("AssistantChat", context =>
+                    RateLimitPartition.GetFixedWindowLimiter(context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = 20,
+                            Window = TimeSpan.FromMinutes(1),
+                            QueueLimit = 0
+                        }));
 
                 options.AddPolicy("EduCrawler", httpContext =>
                 {

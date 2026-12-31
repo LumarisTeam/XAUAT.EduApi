@@ -153,8 +153,7 @@ fi
 
 # ------------------------------------------------------------------ 共享网络
 
-# EduApi 靠 xauat-paymentapi 这个名字解析到支付服务（登录已在 EduApi 内实现，
-# 不再依赖 xauat-loginapi），两者必须在同一张网络上。
+# EduApi 通过共享网络解析 xauat-paymentapi 和同机校园助手 xauat-data-ai。
 if ! docker network inspect "$NETWORK_NAME" >/dev/null 2>&1; then
   echo "==> 创建共享网络 $NETWORK_NAME"
   docker network create "$NETWORK_NAME" >/dev/null

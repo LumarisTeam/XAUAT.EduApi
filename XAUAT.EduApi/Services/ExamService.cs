@@ -27,6 +27,8 @@ public interface IExamService
     /// </summary>
     Task<ExamResponse> GetConfirmedExamArrangementsAsync(string cookie, string id);
 
+    Task<ExamResponse> GetLiveAsync(string cookie, string id, CancellationToken token);
+
     Task<SemesterItem> GetThisSemester(string cookie, string language = "zh");
 }
 
@@ -103,6 +105,19 @@ public class ExamService(
 
         return MergeResults(await Task.WhenAll(ids.Select(s => EduSystemThrottler.ThrottleAsync(
             () => GetConfirmedExamArrangementAsync(cookie, s)))));
+    }
+
+    public async Task<ExamResponse> GetLiveAsync(string cookie, string id, CancellationToken token)
+    {
+        if (testAccountResolver?.IsTestAccount(cookie: cookie) == true)
+            return await testDataProvider!.GetExamResponseAsync();
+        var results = new List<ExamResponse>();
+        foreach (var student in id.Split(','))
+        {
+            token.ThrowIfCancellationRequested();
+            results.Add(await FetchExamArrangementAsync(cookie, student, "zh", [student], false, live: true, token: token));
+        }
+        return MergeResults(results.ToArray());
     }
 
     private async Task<ExamResponse> GetConfirmedExamArrangementAsync(string cookie, string id)
@@ -221,7 +236,7 @@ public class ExamService(
         string? id,
         string language,
         IEnumerable<string>? requestStudentIds,
-        bool allowStoredRecords = true)
+        bool allowStoredRecords = true, bool live = false, CancellationToken token = default)
     {
         try
         {
@@ -231,16 +246,17 @@ public class ExamService(
                 url += $"info/{id}?";
             }
 
-            using var httpClient = httpClientFactory.CreateClient();
+            using var httpClient = httpClientFactory.CreateClient(live ? "AssistantSchool" : "");
             httpClient.SetRealisticHeaders();
             httpClient.Timeout = HttpTimeouts.EduSystem;
 
-            using var cts = new CancellationTokenSource(HttpTimeouts.EduSystem);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            cts.CancelAfter(HttpTimeouts.EduSystem);
 
             var retryPolicy = Policy
                 .Handle<HttpRequestException>()
                 .Or<TaskCanceledException>()
-                .WaitAndRetryAsync(3, retryAttempt =>
+                .WaitAndRetryAsync(live ? 0 : 3, retryAttempt =>
                     TimeSpan.FromSeconds(6 * Math.Pow(2, retryAttempt - 1)));
 
             return await _rateLimitExecutor.ExecuteAsync(
@@ -250,21 +266,22 @@ public class ExamService(
                     using var requestPolicy = new HttpRequestMessage(HttpMethod.Get, url).WithCookie(cookie);
                     using var response = await httpClient.SendAsync(requestPolicy, ct);
                     response.ThrowIfRateLimited();
+                    if (live && (int)response.StatusCode == 401) throw new UnAuthenticationError();
                     var content = await response.Content.ReadAsStringAsync(ct);
                     content.ThrowIfAuthOrRateLimited();
 
                     if (!response.IsSuccessStatusCode)
                         throw new InvalidDataException($"考试系统返回 HTTP {(int)response.StatusCode}");
-                    var (examData, emptyConfirmed) = ParseNow(content);
+                    var (examData, emptyConfirmed) = ParseNow(content, live);
                     if (examData != null!)
                     {
                         if (examData.Count <= 0 && !emptyConfirmed)
                         {
-                            logger.LogWarning("考试表没有可识别的考试，也不能确认为空，studentId: {StudentId}", id);
+                            if (!live) logger.LogWarning("考试表没有可识别的考试，也不能确认为空，studentId: {StudentId}", id);
                             return new ExamResponse { IsUnconfirmed = true };
                         }
 
-                        if (string.IsNullOrEmpty(id))
+                        if (live || string.IsNullOrEmpty(id))
                         {
                             return new ExamResponse
                             {
@@ -322,7 +339,7 @@ public class ExamService(
     /// 解析考试页。<c>EmptyConfirmed</c> 只在结果为空时有意义：考试表存在、没有认不出来的行，
     /// 且页面内嵌的座位数据也没有考试。
     /// </summary>
-    private static (List<ExamInfo> Exams, bool EmptyConfirmed) ParseNow(string html)
+    private static (List<ExamInfo> Exams, bool EmptyConfirmed) ParseNow(string html, bool strict = false)
     {
         var result = new List<ExamInfo>();
         var emptyConfirmed = true;
@@ -350,6 +367,7 @@ public class ExamService(
                 if (tds == null!) continue;
                 if (tds.Count < 4)
                 {
+                    if (strict && (tds.Count != 1 || !EmptyTableRegex.IsMatch(tds[0].InnerText))) throw new InvalidDataException();
                     emptyConfirmed &= tds.Count == 1 && EmptyTableRegex.IsMatch(tds[0].InnerText);
                     continue;
                 }

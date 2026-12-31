@@ -45,13 +45,21 @@ public partial class CookieCodeService(
         return code ?? "";
     }
 
-    private async Task<string> FetchCode(string cookies, bool throwOnServerError)
+    public Task<string> ResolveLiveAsync(string cookies, CancellationToken token) =>
+        FetchCode(cookies, true, token);
+
+    private async Task<string> FetchCode(string cookies, bool throwOnServerError, CancellationToken token = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://swjw.xauat.edu.cn/student/for-std/precaution");
         request.Headers.Add("Cookie", cookies);
 
-        using var httpClient = httpClientFactory.CreateClient("DefaultClient");
-        using var response = await httpClient.SendAsync(request);
+        using var httpClient = httpClientFactory.CreateClient(token.CanBeCanceled ? "AssistantSchool" : "DefaultClient");
+        using var response = await httpClient.SendAsync(request, token);
+        if (token.CanBeCanceled && !response.IsSuccessStatusCode)
+        {
+            if ((int)response.StatusCode == 401) throw new Exceptions.UnAuthenticationError();
+            response.EnsureSuccessStatusCode();
+        }
         response.ThrowIfRateLimited();
         if (throwOnServerError && (int)response.StatusCode >= 500)
         {
@@ -65,8 +73,10 @@ public partial class CookieCodeService(
 
         var a = request.RequestUri!.LocalPath.Replace("/student/precaution/index/", "");
 
+        if (token.CanBeCanceled && (a == "/student/login" || a.StartsWith("/authserver/login", StringComparison.Ordinal)))
+            throw new Exceptions.UnAuthenticationError();
         if (a != "/student/for-std/precaution") return a;
-        var content = await response.Content.ReadAsStringAsync();
+        var content = await response.Content.ReadAsStringAsync(token);
 
         content.ThrowIfAuthOrRateLimited();
 

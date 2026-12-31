@@ -12,5 +12,7 @@ public interface ICookieCodeService
     /// <param name="refresh">跳过已缓存的身份，重新向教务系统确认</param>
     Task<string> ResolveCode(string cookies, bool refresh);
 
+    Task<string> ResolveLiveAsync(string cookies, CancellationToken token);
+
     string ParseCookie(IEnumerable<string> cookies);
 }
