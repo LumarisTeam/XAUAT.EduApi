@@ -68,18 +68,35 @@ public class ExamController(
         try
         {
             var data = await examService.GetLiveAsync(session.Cookie, session.Student, stop.Token);
-            if (data.Error != null || data.IsUnconfirmed) return StatusCode(503, ErrorResponse(ApiCodes.DataFetchFailed, "exam_unavailable"));
+            if (data.Error != null || data.IsUnconfirmed) return ExamUnavailable("unconfirmed");
             var items = data.Exams.Select(item =>
             {
                 var (start, end) = ExamService.ParseExamTimeRange(item.Time);
                 if (start.Date != end.Date || end <= start || string.IsNullOrWhiteSpace(item.Name) ||
-                    string.IsNullOrWhiteSpace(item.Location)) throw new InvalidDataException();
+                    string.IsNullOrWhiteSpace(item.Location)) throw new FormatException();
                 return new { name = item.Name, time = FormattableString.Invariant($"{start:yyyy-MM-dd HH:mm}-{end:HH:mm}"), location = item.Location };
             }).ToList();
             return Ok(SuccessListResponse(items));
         }
         catch (UnAuthenticationError) { return Unauthorized(ErrorResponse(ApiCodes.AuthFailed, "school_session_expired")); }
         catch (Exception ex) when (ex is RateLimitException or StudentCooldownException) { return RateLimited(ApiMessageKey.EduSystemRateLimited); }
-        catch (Exception) { return StatusCode(503, ErrorResponse(ApiCodes.DataFetchFailed, "exam_unavailable")); }
+        catch (Exception ex)
+        {
+            return ExamUnavailable(ex switch
+            {
+                OperationCanceledException => "cancelled",
+                HttpRequestException => "school_transport",
+                FormatException => "invalid_exam_fields",
+                InvalidDataException { InnerException: not null } => "school_page_parse",
+                InvalidDataException => "school_http",
+                _ => "unexpected"
+            });
+        }
+    }
+
+    private ObjectResult ExamUnavailable(string reason)
+    {
+        logger.LogWarning("Assistant exam_unavailable reason={Reason}", reason);
+        return StatusCode(503, ErrorResponse(ApiCodes.DataFetchFailed, "exam_unavailable"));
     }
 }

@@ -711,6 +711,34 @@ public class ExamServiceTests
     }
 
     [Theory]
+    [InlineData("<table id='exams'></table>")]
+    [InlineData("<table id='exams'><tr><td colspan='4'>&nbsp;暂无考试安排&nbsp;</td></tr></table>")]
+    [InlineData("<table id='exams'><tr><td>暂无考试安排</td><td></td><td></td><td></td></tr></table>")]
+    [InlineData("<table id='exams'><tr><td colspan='4'>尚未发布考试安排</td></tr></table>")]
+    [InlineData("<script>var studentExamList = [];</script><div>暂无考试安排</div>")]
+    public async Task LiveExam_ShouldRecognizeConfirmedEmptyPages(string page)
+    {
+        SetExamPage(() => page);
+        var result = await _examService.GetLiveAsync("cookie", "123", CancellationToken.None);
+        Assert.Empty(result.Exams);
+        Assert.False(result.IsUnconfirmed);
+        Assert.Null(result.Error);
+    }
+
+    [Theory]
+    [InlineData("<html>学籍信息</html>")]
+    [InlineData("<table id='exams'><tr><td>暂无权限</td></tr></table>")]
+    [InlineData("<table id='exams'><tr><td>暂无数据，系统繁忙</td></tr></table>")]
+    [InlineData("<script>var studentExamList = [];</script><div>系统繁忙</div>")]
+    [InlineData("<table id='exams'><tr><td>考试安排</td><td>B202</td></tr></table>")]
+    public async Task LiveExam_ShouldRejectUnrecognizedPages(string page)
+    {
+        SetExamPage(() => page);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            _examService.GetLiveAsync("cookie", "123", CancellationToken.None));
+    }
+
+    [Theory]
     [InlineData("<table id=\"exams\"><tr><td>软件工程</td><td>B202</td></tr></table>")]
     [InlineData("<table id=\"exams\"><tr><td colspan=\"4\">系统繁忙</td></tr></table>")]
     [InlineData("<script>var studentExamList = [{'id':1,'seatNo':12}];</script><table id=\"exams\"></table>")]

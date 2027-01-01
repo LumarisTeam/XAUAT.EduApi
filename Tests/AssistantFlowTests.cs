@@ -216,6 +216,13 @@ public class AssistantFlowTests
         exams.Setup(e => e.GetLiveAsync("fixture", "101", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ExamResponse { IsUnconfirmed = true });
         await Read(503);
+        grant = Issue();
+        exams.Setup(e => e.GetLiveAsync("fixture", "101", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ExamResponse { Exams = [] });
+        using var empty = JsonDocument.Parse(await Read(200));
+        Assert.Equal(0, empty.RootElement.GetProperty("code").GetInt32());
+        Assert.Equal(0, empty.RootElement.GetProperty("total").GetInt32());
+        Assert.Equal(0, empty.RootElement.GetProperty("data").GetArrayLength());
         await app.StopAsync();
     }
 }

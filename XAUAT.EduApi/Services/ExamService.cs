@@ -357,7 +357,15 @@ public class ExamService(
             // 表格可能自带 tbody，也可能把 tr 直接挂在 table 下——两种都要认
             var rows = htmlDoc.DocumentNode.SelectNodes("//table[@id='exams']//tr");
             if (htmlDoc.DocumentNode.SelectSingleNode("//table[@id='exams']") == null)
+            {
+                // 空页可能省略表格。仅在脚本明确给出空列表、正文也明确说明无考试时确认。
+                if (strict && examList.Count == 0 && EmptyExamListRegex.IsMatch(html) &&
+                    htmlDoc.DocumentNode.Descendants().Any(node =>
+                        node.Name is "div" or "p" or "span" or "td" &&
+                        EmptyExamNoticeRegex.IsMatch(CellText(node))))
+                    return ([], true);
                 throw new InvalidDataException("考试页面缺少考试表格");
+            }
             emptyConfirmed = examList.Count == 0;
             if (rows == null) return ([], emptyConfirmed);
 
@@ -365,9 +373,17 @@ public class ExamService(
             {
                 var tds = row.SelectNodes("td");
                 if (tds == null!) continue;
-                if (tds.Count < 4)
+                if (strict)
                 {
-                    if (strict && (tds.Count != 1 || !EmptyTableRegex.IsMatch(tds[0].InnerText))) throw new InvalidDataException();
+                    var cells = tds.Select(CellText).Where(text => text.Length > 0).ToArray();
+                    if (cells.Length == 1 && (EmptyExamNoticeRegex.IsMatch(cells[0]) ||
+                        cells[0] is "暂无数据" or "暂无记录" or "无数据" or "无记录" or "No data" or "No records"))
+                        continue;
+                    if (cells.Length == 0 && tds.Count == 1) continue;
+                    if (tds.Count < 4) throw new InvalidDataException("考试表行格式异常");
+                }
+                else if (tds.Count < 4)
+                {
                     emptyConfirmed &= tds.Count == 1 && EmptyTableRegex.IsMatch(tds[0].InnerText);
                     continue;
                 }
@@ -399,6 +415,14 @@ public class ExamService(
 
         return (result, emptyConfirmed);
     }
+
+    private static string CellText(HtmlNode cell) => HtmlEntity.DeEntitize(cell.InnerText).Trim();
+
+    private static readonly Regex EmptyExamListRegex = new(
+        @"\bvar\s+studentExamList\s*=\s*\[\s*\]\s*;");
+
+    private static readonly Regex EmptyExamNoticeRegex = new(
+        @"^(?:本学期|当前|目前)?(?:暂无|没有|无|尚未发布|未安排|尚未安排|暂未安排|未查询到|未查到)(?:任何)?考试(?:安排|信息|记录|数据)?[。！!]?$");
 
     /// <summary>空表里的单格占位行，例如「暂无数据」。</summary>
     private static readonly Regex EmptyTableRegex = new(
