@@ -1,3 +1,4 @@
+using XAUAT.EduApi.Configuration;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +20,38 @@ namespace XAUAT.EduApi.Tests;
 
 public class AssistantFlowTests
 {
+    [Fact]
+    public void AssistantSettings_PreferNewKeysEvenWhenDisabledOrCleared()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Assistant:Enabled"] = "true",
+            ["Assistant:Undergraduate"] = "true",
+            ["Assistant:AllowInternalHttp"] = "true",
+            ["Assistant:ChatUrl"] = "https://fixture.internal/v1/chat",
+            ["Assistant:ChatKey"] = "old-chat",
+            ["Assistant:CallbackKey"] = "old-worker"
+        }).Build();
+        var options = new AssistantOptions(config);
+        Assert.True(options.Enabled && options.Undergraduate && options.AllowInternalHttp);
+        Assert.Equal("https://fixture.internal/v1/chat", options.ChatUrl);
+        Assert.Equal("old-chat", options.ChatKey);
+        Assert.Equal("old-worker", options.CallbackKey);
+
+        config["ASSISTANT_ENABLED"] = "false";
+        config["ASSISTANT_UNDERGRADUATE"] = "invalid";
+        config["ASSISTANT_ALLOW_INTERNAL_HTTP"] = "false";
+        config["ASSISTANT_CHAT_URL"] = "http://xauat-data-ai:8080/v1/chat";
+        config["ASSISTANT_CHAT_KEY"] = "new-chat";
+        config["ASSISTANT_CALLBACK_KEY"] = "";
+        Assert.False(options.Enabled);
+        Assert.False(options.Undergraduate);
+        Assert.False(options.AllowInternalHttp);
+        Assert.Equal("http://xauat-data-ai:8080/v1/chat", options.ChatUrl);
+        Assert.Equal("new-chat", options.ChatKey);
+        Assert.Equal("", options.CallbackKey);
+    }
+
     sealed class Worker(Func<HttpRequestMessage, Task> inspect) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -40,18 +73,18 @@ public class AssistantFlowTests
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Assistant:Enabled"] = "true",
-            ["Assistant:Undergraduate"] = "true",
-            ["Assistant:ChatKey"] = "chat",
-            ["Assistant:CallbackKey"] = "worker",
-            ["Assistant:AllowInternalHttp"] = internalHttp.ToString(),
-            ["Assistant:ChatUrl"] = internalHttp ? "http://xauat-data-ai:8080/v1/chat" : "https://fixture.internal/v1/chat"
+            ["ASSISTANT_ENABLED"] = "true",
+            ["ASSISTANT_UNDERGRADUATE"] = "true",
+            ["ASSISTANT_CHAT_KEY"] = "chat",
+            ["ASSISTANT_CALLBACK_KEY"] = "worker",
+            ["ASSISTANT_ALLOW_INTERNAL_HTTP"] = internalHttp.ToString(),
+            ["ASSISTANT_CHAT_URL"] = internalHttp ? "http://xauat-data-ai:8080/v1/chat" : "https://fixture.internal/v1/chat"
         }).Build();
         var grants = new AssistantGrants();
         var identity = new Mock<ICookieCodeService>();
         identity.Setup(i => i.ResolveLiveAsync("fixture", It.IsAny<CancellationToken>())).ReturnsAsync("101");
         var factory = new Mock<IHttpClientFactory>();
-        AssistantController Controller() => new(config, grants, factory.Object, identity.Object, Mock.Of<ITestAccountResolver>())
+        AssistantController Controller() => new(new AssistantOptions(config), grants, factory.Object, identity.Object, Mock.Of<ITestAccountResolver>())
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -59,7 +92,7 @@ public class AssistantFlowTests
         var verified = false;
         factory.Setup(f => f.CreateClient("AssistantChat")).Returns(() => new HttpClient(new Worker(async req =>
         {
-            Assert.Equal(config["Assistant:ChatUrl"], req.RequestUri!.AbsoluteUri);
+            Assert.Equal(config["ASSISTANT_CHAT_URL"], req.RequestUri!.AbsoluteUri);
             Assert.Equal(expected, req.Headers.GetValues("X-Assistant-Access").Single());
             Assert.Equal("chat", req.Headers.GetValues("X-Assistant-Service").Single());
             Assert.False(req.Headers.Contains("xauat") || req.Headers.Contains("Cookie") || req.Headers.Contains("x-loginMode"));
@@ -101,14 +134,14 @@ public class AssistantFlowTests
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Assistant:Enabled"] = "true",
-            ["Assistant:ChatKey"] = "chat",
-            ["Assistant:CallbackKey"] = "worker",
-            ["Assistant:AllowInternalHttp"] = enabled,
-            ["Assistant:ChatUrl"] = url
+            ["ASSISTANT_ENABLED"] = "true",
+            ["ASSISTANT_CHAT_KEY"] = "chat",
+            ["ASSISTANT_CALLBACK_KEY"] = "worker",
+            ["ASSISTANT_ALLOW_INTERNAL_HTTP"] = enabled,
+            ["ASSISTANT_CHAT_URL"] = url
         }).Build();
         var factory = new Mock<IHttpClientFactory>();
-        var controller = new AssistantController(config, new AssistantGrants(), factory.Object,
+        var controller = new AssistantController(new AssistantOptions(config), new AssistantGrants(), factory.Object,
             Mock.Of<ICookieCodeService>(), Mock.Of<ITestAccountResolver>())
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
@@ -123,10 +156,10 @@ public class AssistantFlowTests
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
-        builder.Configuration["Assistant:Enabled"] = "true";
-        builder.Configuration["Assistant:Undergraduate"] = "true";
-        builder.Configuration["Assistant:AllowInternalHttp"] = "true";
-        builder.Configuration["Assistant:CallbackKey"] = "worker";
+        builder.Configuration["ASSISTANT_ENABLED"] = "true";
+        builder.Configuration["ASSISTANT_UNDERGRADUATE"] = "true";
+        builder.Configuration["ASSISTANT_ALLOW_INTERNAL_HTTP"] = "true";
+        builder.Configuration["ASSISTANT_CALLBACK_KEY"] = "worker";
         var grants = new AssistantGrants();
         var exams = new Mock<IExamService>();
         exams.Setup(e => e.GetLiveAsync("fixture", "101", It.IsAny<CancellationToken>())).ReturnsAsync(new ExamResponse
@@ -135,7 +168,7 @@ public class AssistantFlowTests
         });
         exams.Setup(e => e.GetExamArrangementsAsync("fixture", null, It.IsAny<string>(), It.IsAny<IEnumerable<string>>()))
             .ReturnsAsync(new ExamResponse { Exams = [new ExamInfo { Seat = "app-only" }] });
-        builder.Services.AddSingleton(grants).AddSingleton(exams.Object)
+        builder.Services.AddSingleton<AssistantOptions>().AddSingleton(grants).AddSingleton(exams.Object)
             .AddSingleton(Mock.Of<ICookieCodeService>()).AddSingleton(Mock.Of<ICacheService>())
             .AddSingleton(Mock.Of<ITestAccountResolver>()).AddSingleton(Mock.Of<IStudentRateLimitState>())
             .AddSingleton(Mock.Of<ILanguageResolver>()).AddSingleton(Mock.Of<IApiMessageLocalizer>())
@@ -165,9 +198,9 @@ public class AssistantFlowTests
             Assert.True(response.Headers.CacheControl?.NoStore);
             return await response.Content.ReadAsStringAsync();
         }
-        app.Configuration["Assistant:Undergraduate"] = "false";
+        app.Configuration["ASSISTANT_UNDERGRADUATE"] = "false";
         await Read(403);
-        app.Configuration["Assistant:Undergraduate"] = "true";
+        app.Configuration["ASSISTANT_UNDERGRADUATE"] = "true";
         await Read(403, host: "public.example");
         await Read(403, service: null);
         await Read(403, service: "wrong");

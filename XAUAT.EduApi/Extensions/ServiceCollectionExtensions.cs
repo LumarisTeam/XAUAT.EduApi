@@ -137,11 +137,14 @@ public static class ServiceCollectionExtensions
                 client.DefaultRequestHeaders.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
                 client.DefaultRequestHeaders.TryAddWithoutValidation("lang", "zh");
             }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+            services.AddSingleton<AssistantOptions>();
             services.AddSingleton<AssistantGrants>();
             services.AddHttpClient("AssistantChat").RemoveAllLoggers()
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
                 {
-                    UseCookies = false, AllowAutoRedirect = false, UseProxy = false
+                    UseCookies = false,
+                    AllowAutoRedirect = false,
+                    UseProxy = false
                 });
             services.AddHttpClient("AssistantSchool").RemoveAllLoggers()
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false });

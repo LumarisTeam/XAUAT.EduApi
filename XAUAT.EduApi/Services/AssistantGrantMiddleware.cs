@@ -1,3 +1,5 @@
+using XAUAT.EduApi.Configuration;
+
 namespace XAUAT.EduApi.Services;
 
 [AttributeUsage(AttributeTargets.Method)]
@@ -8,7 +10,7 @@ public sealed class AssistantReadAttribute(string scope) : Attribute
 
 public sealed class AssistantGrantMiddleware(RequestDelegate next)
 {
-    public async Task InvokeAsync(HttpContext context, IConfiguration config, AssistantGrants grants)
+    public async Task InvokeAsync(HttpContext context, AssistantOptions options, AssistantGrants grants)
     {
         var read = context.GetEndpoint()?.Metadata.GetMetadata<AssistantReadAttribute>();
         var request = context.Request;
@@ -20,11 +22,11 @@ public sealed class AssistantGrantMiddleware(RequestDelegate next)
         }
 
         context.Response.Headers.CacheControl = "no-store";
-        var service = config["Assistant:CallbackKey"];
-        var internalHttp = config.GetValue<bool>("Assistant:AllowInternalHttp");
+        var service = options.CallbackKey;
+        var internalHttp = options.AllowInternalHttp;
         if (read == null || !HttpMethods.IsGet(request.Method) ||
             (internalHttp ? request.Host.Value != "xauat-eduapi:8080" : !request.IsHttps) ||
-            !config.GetValue<bool>("Assistant:Enabled") || !config.GetValue<bool>("Assistant:Undergraduate") ||
+            !options.Enabled || !options.Undergraduate ||
             string.IsNullOrWhiteSpace(service) || headers["X-Assistant-Service"].ToString() != service)
         {
             await Reject(context, 403, "forbidden");

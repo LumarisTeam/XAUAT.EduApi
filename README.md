@@ -249,20 +249,22 @@ React Native `@react-native-cookies/cookies`），并按当前落地页 URL 读�
 助手默认关闭。同机部署时，在现有 deploy/.env 中增加以下配置，替换两个密钥占位符。
 
 ```dotenv
-Assistant__Enabled=false
-Assistant__Undergraduate=false
-Assistant__AllowInternalHttp=true
-Assistant__ChatUrl=http://xauat-data-ai:8080/v1/chat
-Assistant__ChatKey=<与 CHAT_SERVICE_KEY 一致>
-Assistant__CallbackKey=<与 CALLBACK_SERVICE_KEY 一致>
+ASSISTANT_ENABLED=false
+ASSISTANT_UNDERGRADUATE=false
+ASSISTANT_ALLOW_INTERNAL_HTTP=true
+ASSISTANT_CHAT_URL=http://xauat-data-ai:8080/v1/chat
+ASSISTANT_CHAT_KEY=<与 CHAT_SERVICE_KEY 一致>
+ASSISTANT_CALLBACK_KEY=<与 CALLBACK_SERVICE_KEY 一致>
 ```
 
 Go 侧设置 `APP_MODE=live` 和 `ALLOW_INTERNAL_HTTP=true`。Go 内置 `GET http://xauat-eduapi:8080/v1/exam`，无需配置教务基础地址或逐项接口地址。Docker 别名必须解析到签发 Grant 的同一实例。双方部署脚本默认复用或创建 `xauat-net`，自定义 NETWORK_NAME 时需一致。容器通过别名直连 8080，不经过宿主机端口。此模式不需要内部证书。HTTP 不加密授权和考试数据，只适用于可信同机网络。跨主机时关闭两端 HTTP 开关，改用 HTTPS 地址并为 Go 配置 TLS。TLS 模式下 Go 固定访问 `https://xauat-eduapi:8080/v1/exam`，配对端需直接提供 HTTPS，证书须覆盖该主机名且受 Go 容器信任。
 
-通过密钥管理为 `Assistant__ChatKey` 和 `Assistant__CallbackKey` 分别注入不同的随机密钥，对应 Go 的 `CHAT_SERVICE_KEY` 与 `CALLBACK_SERVICE_KEY`。每个副本与 Go 一对一部署。Grant 和教务会话只在发起实例内存中保留，断开、到期或进程重启后不能重用。
+助手配置优先读取上面的大写单下划线变量。仅在新变量不存在时兼容旧的双下划线写法。迁移时保留原值并替换变量名，重新创建容器。若回滚到旧镜像，请同时恢复旧变量名。
 
-升级前关闭 `Assistant__Undergraduate` 并等待在途请求结束。从 Go 环境中删除旧考试地址配置，先更新 Go，再更新 EduApi。确认两个容器位于同一个 `xauat-net`，先验收百科，再在隔离环境开启本科查询。旧版与新版考试协议不兼容，回滚时关闭本科查询并成对恢复镜像及对应配置。
+通过密钥管理为 `ASSISTANT_CHAT_KEY` 和 `ASSISTANT_CALLBACK_KEY` 分别注入不同的随机密钥，对应 Go 的 `CHAT_SERVICE_KEY` 与 `CALLBACK_SERVICE_KEY`。每个副本与 Go 一对一部署。Grant 和教务会话只在发起实例内存中保留，断开、到期或进程重启后不能重用。
+
+升级前关闭 `ASSISTANT_UNDERGRADUATE` 并等待在途请求结束。从 Go 环境中删除旧考试地址配置，先更新 Go，再更新 EduApi。确认两个容器位于同一个 `xauat-net`，先验收百科，再在隔离环境开启本科查询。旧版与新版考试协议不兼容，回滚时关闭本科查询并成对恢复镜像及对应配置。
 
 `GET /v1/exam` 保持现有 Cookie 路径。助手使用回调服务密钥和一次性 Bearer Grant，公共中间件按 `[AssistantRead(UserDataScopes.Exams)]` 校验权限，拒绝查询参数及混用 Cookie。只返回本人实时考试的名称、时间和地点。
 
-网关公开 POST /v1/assistant/chat，禁用缓冲、重试、正文和认证头日志，超时大于 27 秒。公网网关拒绝带 `X-Assistant-Service` 的请求，保留 App 的普通 `GET /v1/exam`。用防火墙限制宿主机映射端口，防止绕过网关。上游代理应保留可信来源 IP，聊天限额为每来源每分钟 20 次、每实例并发 16。设置 Assistant__Enabled=true 后可匿名查百科。本科两账号交叉验收通过后才允许 Assistant__Undergraduate=true。研究生系统未接入考试。出现异常先将本科开关关闭，严重时关闭总开关并重启以清理在途授权，同时关闭 Luminous 学校入口。重新验证双方凭据和两账号隔离后恢复。
+网关公开 POST /v1/assistant/chat，禁用缓冲、重试、正文和认证头日志，超时大于 27 秒。公网网关拒绝带 `X-Assistant-Service` 的请求，保留 App 的普通 `GET /v1/exam`。用防火墙限制宿主机映射端口，防止绕过网关。上游代理应保留可信来源 IP，聊天限额为每来源每分钟 20 次、每实例并发 16。设置 ASSISTANT_ENABLED=true 后可匿名查百科。本科两账号交叉验收通过后才允许 ASSISTANT_UNDERGRADUATE=true。研究生系统未接入考试。出现异常先将本科开关关闭，严重时关闭总开关并重启以清理在途授权，同时关闭 Luminous 学校入口。重新验证双方凭据和两账号隔离后恢复。

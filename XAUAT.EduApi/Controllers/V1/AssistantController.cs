@@ -1,3 +1,4 @@
+using XAUAT.EduApi.Configuration;
 using XAUAT.EduApi.Exceptions;
 using System.Net.Http.Headers;
 using System.Text;
@@ -12,25 +13,21 @@ using XAUAT.EduApi.Services;
 namespace XAUAT.EduApi.Controllers.V1;
 
 [Route("v1")]
-public sealed class AssistantController(IConfiguration config, AssistantGrants grants, IHttpClientFactory clients,
+public sealed class AssistantController(AssistantOptions options, AssistantGrants grants, IHttpClientFactory clients,
     ICookieCodeService identity, ITestAccountResolver tests) : ControllerBase
 {
     const string InternalChatUrl = "http://xauat-data-ai:8080/v1/chat";
-    bool InternalHttp => string.Equals(config["Assistant:AllowInternalHttp"], "true", StringComparison.OrdinalIgnoreCase);
 
     Uri? ChatEndpoint()
     {
-        var raw = config["Assistant:ChatUrl"];
+        var raw = options.ChatUrl;
         // Compare the original string before URI normalization can hide path segments.
-        if (InternalHttp) return raw == InternalChatUrl ? new Uri(InternalChatUrl) : null;
+        if (options.AllowInternalHttp) return raw == InternalChatUrl ? new Uri(InternalChatUrl) : null;
         return Uri.TryCreate(raw, UriKind.Absolute, out var uri) &&
             uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == ""
             ? uri : null;
     }
 
-    string? Callback => config["Assistant:CallbackKey"];
-    bool Enabled => config.GetValue<bool>("Assistant:Enabled");
-    bool Personal => config.GetValue<bool>("Assistant:Undergraduate");
     IActionResult Fail(int status, string code)
     {
         if (status == 429) Response.Headers.RetryAfter = "1";
@@ -66,7 +63,7 @@ public sealed class AssistantController(IConfiguration config, AssistantGrants g
 
     async Task<(string Access, string? Grant)> AuthorizeAsync(CancellationToken token)
     {
-        if (!Request.TryGetEduSystemMode(out var mode) || mode != EduSystemMode.Undergraduate || !Personal)
+        if (!Request.TryGetEduSystemMode(out var mode) || mode != EduSystemMode.Undergraduate || !options.Undergraduate)
             return ("exam_disabled", null);
         var cookie = Request.GetEduAuthCookie();
         if (string.IsNullOrWhiteSpace(cookie) || cookie.Length > 8192 || cookie.Any(c => c is < ' ' or > '~'))
@@ -79,7 +76,7 @@ public sealed class AssistantController(IConfiguration config, AssistantGrants g
                 await identity.ResolveLiveAsync(cookie, budget.Token);
             if (student.Split(',').Any(id => id.Length == 0 || !id.All(char.IsAsciiDigit)))
                 return ("exam_unavailable", null);
-            return ("granted", grants.Issue(new(cookie, student, Callback!, UserDataScopes.Exams, token)));
+            return ("granted", grants.Issue(new(cookie, student, options.CallbackKey!, UserDataScopes.Exams, token)));
         }
         catch (UnAuthenticationError) { return ("login_required", null); }
         catch (Exception) { return ("exam_unavailable", null); }
@@ -90,9 +87,9 @@ public sealed class AssistantController(IConfiguration config, AssistantGrants g
     {
         Response.Headers.CacheControl = "no-store, no-transform";
         if (!HttpMethods.IsPost(Request.Method)) return Fail(405, "method_not_allowed");
-        if (!Enabled || ChatEndpoint() is not { } url ||
-            string.IsNullOrWhiteSpace(Callback) || string.IsNullOrWhiteSpace(config["Assistant:ChatKey"]) ||
-            Callback == config["Assistant:ChatKey"]) return Fail(503, "unavailable");
+        if (!options.Enabled || ChatEndpoint() is not { } url ||
+            string.IsNullOrWhiteSpace(options.CallbackKey) || string.IsNullOrWhiteSpace(options.ChatKey) ||
+            options.CallbackKey == options.ChatKey) return Fail(503, "unavailable");
         if (Request.QueryString.HasValue) return Fail(400, "invalid_request");
         if (!MediaTypeHeaderValue.TryParse(Request.ContentType, out var type) ||
             !string.Equals(type.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)) return Fail(415, "unsupported_media_type");
@@ -114,7 +111,7 @@ public sealed class AssistantController(IConfiguration config, AssistantGrants g
             using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = new ByteArrayContent(payload) };
             req.Content.Headers.ContentType = new("application/json");
             req.Headers.Accept.ParseAdd("text/event-stream");
-            req.Headers.Add("X-Assistant-Service", config["Assistant:ChatKey"]);
+            req.Headers.Add("X-Assistant-Service", options.ChatKey);
             req.Headers.Add("X-Assistant-Access", auth.Access);
             if (grant != null) req.Headers.Authorization = new("Bearer", grant);
             using var client = clients.CreateClient("AssistantChat");
