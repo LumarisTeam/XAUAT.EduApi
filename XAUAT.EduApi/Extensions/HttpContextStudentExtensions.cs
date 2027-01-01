@@ -122,7 +122,7 @@ public static class HttpContextStudentExtensions
 
     public static string CreateRequestRateLimitPartitionKey(this HttpRequest request)
     {
-        var cookieIdentity = CreateCookieRateLimitIdentity(request.GetEduAuthCookie());
+        var cookieIdentity = CreateCookieRateLimitIdentity(request.HttpContext.Features.Get<AssistantGrants.Session>()?.Cookie ?? request.GetEduAuthCookie());
         if (cookieIdentity is not null) return cookieIdentity;
 
         var studentIds = request.GetRequestStudentIds();

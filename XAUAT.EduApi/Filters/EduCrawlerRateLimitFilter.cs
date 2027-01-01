@@ -24,7 +24,8 @@ public class EduCrawlerRateLimitFilter(
 {
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        var cookie = context.HttpContext.Request.GetEduAuthCookie();
+        var session = context.HttpContext.Features.Get<AssistantGrants.Session>();
+        var cookie = session?.Cookie ?? context.HttpContext.Request.GetEduAuthCookie();
         var cookieIdentity = HttpContextStudentExtensions.CreateCookieRateLimitIdentity(cookie);
         if (cookieIdentity is not null &&
             rateLimitState.TryGetBlockedUntil(cookieIdentity, out var cookieBlockedUntil))
@@ -32,7 +33,8 @@ public class EduCrawlerRateLimitFilter(
             throw new StudentCooldownException(cookieIdentity, cookieBlockedUntil);
         }
 
-        var studentIds = await ResolveStudentIdsAsync(context, cookie, cookieIdentity);
+        var studentIds = session != null ? HttpContextStudentExtensions.ParseStudentIds(session.Student)
+            : await ResolveStudentIdsAsync(context, cookie, cookieIdentity);
         var rateLimitKeys = HttpContextStudentExtensions.CreateRateLimitStateKeys(studentIds);
 
         context.HttpContext.SetResolvedStudentIds(studentIds);

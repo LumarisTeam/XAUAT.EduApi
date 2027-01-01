@@ -1,3 +1,4 @@
+using XAUAT.EduApi.Exceptions;
 using EduApi.Data.Models;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Mvc;
@@ -22,11 +23,15 @@ public class ExamController(
     : V1ControllerBase(languageResolver, messageLocalizer)
 {
     [HttpGet]
+    [AssistantRead(UserDataScopes.Exams)]
     [ProducesResponseType(typeof(ApiResponse<List<ExamInfo>>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<List<ExamInfo>>>> GetExamArrangements(string? studentId)
     {
+        if (HttpContext.Features.Get<AssistantGrants.Session>() is { } session)
+            return await ReadLiveAsync(session);
+
         try
         {
             var cookie = Request.GetEduAuthCookie();
@@ -55,5 +60,26 @@ public class ExamController(
             return StatusCode(StatusCodes.Status500InternalServerError,
                 ErrorResponse(ApiCodes.DataFetchFailed, Message(ApiMessageKey.ExamFetchFailed)));
         }
+    }
+
+    private async Task<ActionResult> ReadLiveAsync(AssistantGrants.Session session)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(session.Request, HttpContext.RequestAborted);
+        try
+        {
+            var data = await examService.GetLiveAsync(session.Cookie, session.Student, stop.Token);
+            if (data.Error != null || data.IsUnconfirmed) return StatusCode(503, ErrorResponse(ApiCodes.DataFetchFailed, "exam_unavailable"));
+            var items = data.Exams.Select(item =>
+            {
+                var (start, end) = ExamService.ParseExamTimeRange(item.Time);
+                if (start.Date != end.Date || end <= start || string.IsNullOrWhiteSpace(item.Name) ||
+                    string.IsNullOrWhiteSpace(item.Location)) throw new InvalidDataException();
+                return new { name = item.Name, time = FormattableString.Invariant($"{start:yyyy-MM-dd HH:mm}-{end:HH:mm}"), location = item.Location };
+            }).ToList();
+            return Ok(SuccessListResponse(items));
+        }
+        catch (UnAuthenticationError) { return Unauthorized(ErrorResponse(ApiCodes.AuthFailed, "school_session_expired")); }
+        catch (Exception ex) when (ex is RateLimitException or StudentCooldownException) { return RateLimited(ApiMessageKey.EduSystemRateLimited); }
+        catch (Exception) { return StatusCode(503, ErrorResponse(ApiCodes.DataFetchFailed, "exam_unavailable")); }
     }
 }

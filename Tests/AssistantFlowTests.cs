@@ -1,3 +1,9 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using XAUAT.EduApi.Caching;
+using XAUAT.EduApi.Filters;
+using XAUAT.EduApi.Localization;
 using System.Text;
 using System.Text.Json;
 using EduApi.Data.Models;
@@ -45,12 +51,7 @@ public class AssistantFlowTests
         var identity = new Mock<ICookieCodeService>();
         identity.Setup(i => i.ResolveLiveAsync("fixture", It.IsAny<CancellationToken>())).ReturnsAsync("101");
         var factory = new Mock<IHttpClientFactory>();
-        var exams = new Mock<IExamService>();
-        exams.Setup(e => e.GetLiveAsync("fixture", "101", It.IsAny<CancellationToken>())).ReturnsAsync(new ExamResponse
-        {
-            Exams = [new ExamInfo { Name = "Math", Time = "2027-01-08 09:00-11:00", Location = "A", Seat = "hidden" }]
-        });
-        AssistantController Controller() => new(config, grants, factory.Object, identity.Object, Mock.Of<ITestAccountResolver>(), exams.Object)
+        AssistantController Controller() => new(config, grants, factory.Object, identity.Object, Mock.Of<ITestAccountResolver>())
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -67,18 +68,10 @@ public class AssistantFlowTests
             if (expected == "granted")
             {
                 Assert.NotEqual("forged", issued);
-                var callback = Controller();
-                callback.Request.Headers.Authorization = "Bearer " + issued;
-                callback.Request.Headers["X-Assistant-Service"] = "worker";
+                Assert.NotNull(issued);
+                // Leave one grant unused to verify cleanup when the stream closes.
                 if (internalHttp)
-                {
-                    callback.Request.Host = new HostString("public.example");
-                    Assert.Equal(403, Assert.IsType<ObjectResult>(await callback.Exams()).StatusCode);
-                    callback.Request.Host = new HostString("xauat-eduapi", 8080);
-                }
-                var result = Assert.IsType<OkObjectResult>(await callback.Exams());
-                Assert.Equal("""{"exams":[{"name":"Math","time":"2027-01-08 09:00-11:00","location":"A"}]}""", JsonSerializer.Serialize(result.Value));
-                Assert.Equal(401, Assert.IsType<ObjectResult>(await callback.Exams()).StatusCode);
+                    Assert.Equal(UserDataScopes.Exams, grants.Consume(issued, "worker", UserDataScopes.Exams)?.Scope);
             }
             else Assert.Null(issued);
             verified = true;
@@ -93,7 +86,7 @@ public class AssistantFlowTests
         chat.Response.Body = new MemoryStream();
         Assert.IsType<EmptyResult>(await chat.Chat());
         Assert.True(verified);
-        if (issued != null) Assert.Null(grants.Consume(issued, "worker"));
+        if (issued != null) Assert.Null(grants.Consume(issued, "worker", UserDataScopes.Exams));
     }
 
     [Theory]
@@ -106,19 +99,90 @@ public class AssistantFlowTests
     [InlineData("true", "http://xauat-data-ai:8080/v1/chat#fragment")]
     public async Task Chat_RejectsUntrustedHttpBeforeIssuingGrant(string enabled, string url)
     {
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Assistant:Enabled"] = "true", ["Assistant:ChatKey"] = "chat", ["Assistant:CallbackKey"] = "worker",
-            ["Assistant:AllowInternalHttp"] = enabled, ["Assistant:ChatUrl"] = url
+            ["Assistant:Enabled"] = "true",
+            ["Assistant:ChatKey"] = "chat",
+            ["Assistant:CallbackKey"] = "worker",
+            ["Assistant:AllowInternalHttp"] = enabled,
+            ["Assistant:ChatUrl"] = url
         }).Build();
         var factory = new Mock<IHttpClientFactory>();
         var controller = new AssistantController(config, new AssistantGrants(), factory.Object,
-            Mock.Of<ICookieCodeService>(), Mock.Of<ITestAccountResolver>(), Mock.Of<IExamService>())
+            Mock.Of<ICookieCodeService>(), Mock.Of<ITestAccountResolver>())
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
         controller.Request.Method = "POST";
         Assert.Equal(503, Assert.IsType<ObjectResult>(await controller.Chat()).StatusCode);
         factory.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ExamRoute_SeparatesCookieAndScopedGrant()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Configuration["Assistant:Enabled"] = "true";
+        builder.Configuration["Assistant:Undergraduate"] = "true";
+        builder.Configuration["Assistant:AllowInternalHttp"] = "true";
+        builder.Configuration["Assistant:CallbackKey"] = "worker";
+        var grants = new AssistantGrants();
+        var exams = new Mock<IExamService>();
+        exams.Setup(e => e.GetLiveAsync("fixture", "101", It.IsAny<CancellationToken>())).ReturnsAsync(new ExamResponse
+        {
+            Exams = [new ExamInfo { Name = "Math", Time = "2027-01-08 09:00-11:00", Location = "A", Seat = "hidden" }]
+        });
+        exams.Setup(e => e.GetExamArrangementsAsync("fixture", null, It.IsAny<string>(), It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(new ExamResponse { Exams = [new ExamInfo { Seat = "app-only" }] });
+        builder.Services.AddSingleton(grants).AddSingleton(exams.Object)
+            .AddSingleton(Mock.Of<ICookieCodeService>()).AddSingleton(Mock.Of<ICacheService>())
+            .AddSingleton(Mock.Of<ITestAccountResolver>()).AddSingleton(Mock.Of<IStudentRateLimitState>())
+            .AddSingleton(Mock.Of<ILanguageResolver>()).AddSingleton(Mock.Of<IApiMessageLocalizer>())
+            .AddScoped<StudentOwnershipVerifier>().AddScoped<EduCrawlerRateLimitFilter>();
+        builder.Services.AddControllers().AddApplicationPart(typeof(ExamController).Assembly);
+        await using var app = builder.Build();
+        app.UseRouting().UseMiddleware<AssistantGrantMiddleware>();
+        app.MapControllers();
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var normal = new HttpRequestMessage(HttpMethod.Get, "/v1/exam");
+        normal.Headers.Add("xauat", "fixture");
+        Assert.Contains("app-only", await (await client.SendAsync(normal)).Content.ReadAsStringAsync());
+
+        string Issue() => grants.Issue(new("fixture", "101", "worker", UserDataScopes.Exams, default));
+        var grant = Issue();
+        async Task<string> Read(int status, string path = "/v1/exam", string? service = "worker",
+            string host = "xauat-eduapi:8080", bool mixed = false)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            request.Headers.Host = host;
+            request.Headers.Authorization = new("Bearer", grant);
+            if (service != null) request.Headers.Add("X-Assistant-Service", service);
+            if (mixed) request.Headers.Add("xauat", "other");
+            using var response = await client.SendAsync(request);
+            Assert.Equal(status, (int)response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            return await response.Content.ReadAsStringAsync();
+        }
+        app.Configuration["Assistant:Undergraduate"] = "false";
+        await Read(403);
+        app.Configuration["Assistant:Undergraduate"] = "true";
+        await Read(403, host: "public.example");
+        await Read(403, service: null);
+        await Read(403, service: "wrong");
+        await Read(403, "/v1/other");
+        await Read(400, mixed: true);
+        await Read(400, "/v1/exam?studentId=2");
+        using var body = JsonDocument.Parse(await Read(200));
+        Assert.Equal(0, body.RootElement.GetProperty("code").GetInt32());
+        Assert.Equal(1, body.RootElement.GetProperty("total").GetInt32());
+        Assert.Equal("""[{"name":"Math","time":"2027-01-08 09:00-11:00","location":"A"}]""", body.RootElement.GetProperty("data").GetRawText());
+        await Read(401);
+        grant = Issue();
+        exams.Setup(e => e.GetLiveAsync("fixture", "101", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ExamResponse { IsUnconfirmed = true });
+        await Read(503);
+        await app.StopAsync();
     }
 }

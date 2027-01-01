@@ -1,10 +1,10 @@
+using XAUAT.EduApi.Exceptions;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
-using XAUAT.EduApi.Exceptions;
 using XAUAT.EduApi.Extensions;
 using XAUAT.EduApi.Interfaces;
 using XAUAT.EduApi.Services;
@@ -13,7 +13,7 @@ namespace XAUAT.EduApi.Controllers.V1;
 
 [Route("v1")]
 public sealed class AssistantController(IConfiguration config, AssistantGrants grants, IHttpClientFactory clients,
-    ICookieCodeService identity, ITestAccountResolver tests, IExamService exams) : ControllerBase
+    ICookieCodeService identity, ITestAccountResolver tests) : ControllerBase
 {
     const string InternalChatUrl = "http://xauat-data-ai:8080/v1/chat";
     bool InternalHttp => string.Equals(config["Assistant:AllowInternalHttp"], "true", StringComparison.OrdinalIgnoreCase);
@@ -79,7 +79,7 @@ public sealed class AssistantController(IConfiguration config, AssistantGrants g
                 await identity.ResolveLiveAsync(cookie, budget.Token);
             if (student.Split(',').Any(id => id.Length == 0 || !id.All(char.IsAsciiDigit)))
                 return ("exam_unavailable", null);
-            return ("granted", grants.Issue(new(cookie, student, Callback!, token)));
+            return ("granted", grants.Issue(new(cookie, student, Callback!, UserDataScopes.Exams, token)));
         }
         catch (UnAuthenticationError) { return ("login_required", null); }
         catch (Exception) { return ("exam_unavailable", null); }
@@ -153,35 +153,5 @@ public sealed class AssistantController(IConfiguration config, AssistantGrants g
             await output.WriteAsync(buffer.AsMemory(0, count), token);
             await output.FlushAsync(token);
         }
-    }
-
-    [HttpGet("internal/assistant/exams")]
-    public async Task<IActionResult> Exams()
-    {
-        Response.Headers.CacheControl = "no-store";
-        if (InternalHttp && Request.Host.Value != "xauat-eduapi:8080") return Fail(403, "forbidden");
-        if (!Enabled || !Personal || string.IsNullOrWhiteSpace(Callback) ||
-            Request.Headers["X-Assistant-Service"].ToString() != Callback) return Fail(403, "forbidden");
-        if (Request.QueryString.HasValue) return Fail(400, "invalid_request");
-        var auth = Request.Headers.Authorization.ToString();
-        if (!auth.StartsWith("Bearer ", StringComparison.Ordinal) || grants.Consume(auth[7..], Callback) is not { } session)
-            return Fail(401, "invalid_grant");
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(session.Request, HttpContext.RequestAborted);
-        try
-        {
-            var data = await exams.GetLiveAsync(session.Cookie, session.Student, stop.Token);
-            if (data.Error != null || data.IsUnconfirmed) return Fail(503, "exam_unavailable");
-            var items = data.Exams.Select(item =>
-            {
-                var (start, end) = ExamService.ParseExamTimeRange(item.Time);
-                if (start.Date != end.Date || end <= start || string.IsNullOrWhiteSpace(item.Name) ||
-                    string.IsNullOrWhiteSpace(item.Location)) throw new InvalidDataException();
-                return new { name = item.Name, time = FormattableString.Invariant($"{start:yyyy-MM-dd HH:mm}-{end:HH:mm}"), location = item.Location };
-            }).ToArray();
-            return Ok(new { exams = items });
-        }
-        catch (UnAuthenticationError) { return Fail(401, "school_session_expired"); }
-        catch (Exception ex) when (ex is RateLimitException or StudentCooldownException) { return Fail(429, "busy"); }
-        catch (Exception) { return Fail(503, "exam_unavailable"); }
     }
 }

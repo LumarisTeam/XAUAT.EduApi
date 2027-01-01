@@ -83,6 +83,8 @@ app.Services.CheckUserKeyConfiguration(app.Logger);
 
 // 配置中间件管道
 app.UseErrorHandling()
+    .UseRouting()
+    .UseMiddleware<XAUAT.EduApi.Services.AssistantGrantMiddleware>()
     .UseRateLimiter()
     .UseAuthorization()
     .UseCustomCors();

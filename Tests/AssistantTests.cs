@@ -13,18 +13,19 @@ public class AssistantTests
     {
         var registry = new AssistantGrants();
         using var request = new CancellationTokenSource();
-        var a = new AssistantGrants.Session("fixture-a", "1", "worker", request.Token);
-        var b = new AssistantGrants.Session("fixture-b", "2", "worker", request.Token);
+        var a = new AssistantGrants.Session("fixture-a", "1", "worker", UserDataScopes.Exams, request.Token);
+        var b = new AssistantGrants.Session("fixture-b", "2", "worker", UserDataScopes.Exams, request.Token);
         var first = registry.Issue(a);
         var second = registry.Issue(b);
-        Assert.Same(b, registry.Consume(second, "worker"));
-        Assert.Null(registry.Consume(second, "worker"));
-        Assert.Same(a, registry.Consume(first, "worker"));
-        Assert.Null(registry.Consume(registry.Issue(a), "another"));
-        Assert.Null(registry.Consume(registry.Issue(new("fixture", "3", "worker", default)
-            { Expires = DateTimeOffset.UtcNow.AddSeconds(-1) }), "worker"));
+        Assert.Same(b, registry.Consume(second, "worker", UserDataScopes.Exams));
+        Assert.Null(registry.Consume(second, "worker", UserDataScopes.Exams));
+        Assert.Same(a, registry.Consume(first, "worker", UserDataScopes.Exams));
+        Assert.Null(registry.Consume(registry.Issue(a), "another", UserDataScopes.Exams));
+        Assert.Null(registry.Consume(registry.Issue(a), "worker", UserDataScopes.Scores));
+        Assert.Null(registry.Consume(registry.Issue(new("fixture", "3", "worker", UserDataScopes.Exams, default)
+        { Expires = DateTimeOffset.UtcNow.AddSeconds(-1) }), "worker", UserDataScopes.Exams));
         request.Cancel();
-        Assert.Null(registry.Consume(registry.Issue(a), "worker"));
+        Assert.Null(registry.Consume(registry.Issue(a), "worker", UserDataScopes.Exams));
     }
 
     [Theory]
