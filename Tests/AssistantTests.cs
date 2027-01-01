@@ -8,6 +8,21 @@ namespace XAUAT.EduApi.Tests;
 
 public class AssistantTests
 {
+    [Theory]
+    [InlineData(UserDataScopes.Courses)]
+    [InlineData(UserDataScopes.Scores)]
+    [InlineData(UserDataScopes.Program)]
+    [InlineData(AssistantGrants.Rooms)]
+    public void AcademicGrant_AllowsOnlyOneRead(string scope)
+    {
+        var registry = new AssistantGrants();
+        var session = new AssistantGrants.Session("fixture", "1", "worker", AssistantGrants.Academic, default);
+        var key = registry.Issue(session);
+        Assert.Same(session, registry.Consume(key, "worker", scope));
+        Assert.Null(registry.Consume(key, "worker", UserDataScopes.Exams));
+        Assert.Null(registry.Consume(registry.Issue(session), "worker", UserDataScopes.ExamSeats));
+    }
+
     [Fact]
     public void Grant_IsSingleUseAndRequestBound()
     {

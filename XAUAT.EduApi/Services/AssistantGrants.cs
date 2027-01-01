@@ -6,6 +6,16 @@ namespace XAUAT.EduApi.Services;
 // One registry per EduApi instance. The paired Go worker calls this same instance.
 public sealed class AssistantGrants
 {
+    public const string Academic = "academic-v1";
+    public const string Rooms = "rooms:read";
+
+    // A conversation may opt into these reads. Each request still consumes one grant.
+    private static bool Allows(string granted, string requested) =>
+        granted == Academic
+            ? requested is UserDataScopes.Exams or UserDataScopes.Courses or UserDataScopes.Scores
+                or UserDataScopes.Program or Rooms
+            : granted == requested;
+
     public sealed class Session(string cookie, string student, string service, string scope, CancellationToken request)
     {
         public string Cookie { get; } = cookie;
@@ -30,6 +40,6 @@ public sealed class AssistantGrants
 
     public Session? Consume(string key, string service, string scope) =>
         pending.TryRemove(key, out var s) && s.Expires > DateTimeOffset.UtcNow &&
-        !s.Request.IsCancellationRequested && s.Service == service && s.Scope == scope
+        !s.Request.IsCancellationRequested && s.Service == service && Allows(s.Scope, scope)
             ? s : null;
 }

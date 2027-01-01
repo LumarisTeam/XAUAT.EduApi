@@ -76,7 +76,9 @@ public sealed class AssistantController(AssistantOptions options, AssistantGrant
                 await identity.ResolveLiveAsync(cookie, budget.Token);
             if (student.Split(',').Any(id => id.Length == 0 || !id.All(char.IsAsciiDigit)))
                 return ("exam_unavailable", null);
-            return ("granted", grants.Issue(new(cookie, student, options.CallbackKey!, UserDataScopes.Exams, token)));
+            var scope = Request.Headers["X-Assistant-Consent"].ToString() == AssistantGrants.Academic
+                ? AssistantGrants.Academic : UserDataScopes.Exams;
+            return ("granted", grants.Issue(new(cookie, student, options.CallbackKey!, scope, token)));
         }
         catch (UnAuthenticationError) { return ("login_required", null); }
         catch (Exception) { return ("exam_unavailable", null); }

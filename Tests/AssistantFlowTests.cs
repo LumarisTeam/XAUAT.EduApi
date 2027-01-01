@@ -69,7 +69,9 @@ public class AssistantFlowTests
     [InlineData("fixture", "1", "exam_disabled")]
     [InlineData("fixture", "0", "granted")]
     [InlineData("fixture", "0", "granted", true)]
-    public async Task Chat_RebuildsRequestAndRevokesAtEnd(string? cookie, string mode, string expected, bool internalHttp = false)
+    [InlineData("fixture", "0", "granted", true, true)]
+    public async Task Chat_RebuildsRequestAndRevokesAtEnd(string? cookie, string mode, string expected,
+        bool internalHttp = false, bool academic = false)
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -103,7 +105,9 @@ public class AssistantFlowTests
                 Assert.NotEqual("forged", issued);
                 Assert.NotNull(issued);
                 // Leave one grant unused to verify cleanup when the stream closes.
-                if (internalHttp)
+                if (academic)
+                    Assert.Equal(AssistantGrants.Academic, grants.Consume(issued, "worker", UserDataScopes.Scores)?.Scope);
+                else if (internalHttp)
                     Assert.Equal(UserDataScopes.Exams, grants.Consume(issued, "worker", UserDataScopes.Exams)?.Scope);
             }
             else Assert.Null(issued);
@@ -113,6 +117,7 @@ public class AssistantFlowTests
         chat.Request.Method = "POST";
         chat.Request.ContentType = "application/json";
         chat.Request.Headers["x-loginMode"] = mode;
+        if (academic) chat.Request.Headers["X-Assistant-Consent"] = "academic-v1";
         chat.Request.Headers.Authorization = "Bearer forged";
         if (cookie != null) chat.Request.Headers["xauat"] = cookie;
         chat.Request.Body = new MemoryStream("""{"message":" question "}"""u8.ToArray());
@@ -168,6 +173,25 @@ public class AssistantFlowTests
         });
         exams.Setup(e => e.GetExamArrangementsAsync("fixture", null, It.IsAny<string>(), It.IsAny<IEnumerable<string>>()))
             .ReturnsAsync(new ExamResponse { Exams = [new ExamInfo { Seat = "app-only" }] });
+        var courses = new Mock<ICourseService>();
+        courses.Setup(c => c.GetCoursesAsync("101", "fixture", "zh")).ReturnsAsync(
+            [new CourseActivity { CourseName = "Math", StartUnit = 1, EndUnit = 2, Weekday = 1, WeekIndexes = [1] }]);
+        var scores = new Mock<IScoreService>();
+        scores.Setup(s => s.GetConfirmedScoresAsync("101", "fixture", It.IsAny<DateTime>())).ReturnsAsync(
+            [new SemesterScores("Fall", [new ScoreResponse { Name = "Math", Grade = "90", GradeDetail = "hidden" }])]);
+        var programs = new Mock<IProgramService>();
+        programs.Setup(p => p.GetConfirmedTrainProgramAsync("fixture", "101"))
+            .ReturnsAsync([new PlanCourse { Name = "Math", Credits = 3.5 }]);
+        var rooms = new Mock<IClassroomService>();
+        rooms.Setup(r => r.GetFiltersAsync(4, "fixture", It.IsAny<IEnumerable<string?>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ClassroomFiltersResponse { Units = [new() { Value = "11" }, new() { Value = "12" }] });
+        rooms.Setup(r => r.QueryFreeRoomsAsync(It.Is<FreeRoomQueryRequest>(q => q.CampusId == 4 &&
+                q.Date == "2026-08-31" && q.Units.SequenceEqual(new[] { "11", "12" })), "fixture",
+                It.IsAny<IEnumerable<string?>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new FreeRoom { Name = "A201", Seats = 50 }]);
+        builder.Services.AddSingleton(courses.Object).AddSingleton(scores.Object).AddSingleton(programs.Object)
+            .AddSingleton(rooms.Object)
+            .AddSingleton(Mock.Of<IInfoService>(s => s.GetTime() == new TimeModel { StartTime = "2026-08-30" }));
         builder.Services.AddSingleton<AssistantOptions>().AddSingleton(grants).AddSingleton(exams.Object)
             .AddSingleton(Mock.Of<ICookieCodeService>()).AddSingleton(Mock.Of<ICacheService>())
             .AddSingleton(Mock.Of<ITestAccountResolver>()).AddSingleton(Mock.Of<IStudentRateLimitState>())
@@ -223,6 +247,20 @@ public class AssistantFlowTests
         Assert.Equal(0, empty.RootElement.GetProperty("code").GetInt32());
         Assert.Equal(0, empty.RootElement.GetProperty("total").GetInt32());
         Assert.Equal(0, empty.RootElement.GetProperty("data").GetArrayLength());
+        foreach (var (path, value) in new[]
+        {
+            ("courses", "2026-08-31"), ("scores", "90"), ("program", "3.5"), ("rooms/4/2026-08-31/1/2", "A201")
+        })
+        {
+            var route = "/v1/assistant/data/" + path;
+            grant = Issue();
+            await Read(401, route);
+            grant = grants.Issue(new("fixture", "101", "worker", AssistantGrants.Academic, default));
+            var result = await Read(200, route);
+            Assert.Contains(value, result);
+            Assert.DoesNotContain("hidden", result);
+            await Read(401, route);
+        }
         await app.StopAsync();
     }
 }
